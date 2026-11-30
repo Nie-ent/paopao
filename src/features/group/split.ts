@@ -6,14 +6,21 @@
 import { z } from "zod"
 import prisma from "@/lib/db"
 import { verifyLiffAccessToken } from "@/lib/line-login"
-import { debtsFor, GROUP_LIMITS, splitBill } from "@/lib/group-split"
+import { debtsFor, GROUP_LIMITS, slipCovers, splitBill } from "@/lib/group-split"
 import { isValidAmount } from "@/lib/money"
-import { fetchMemberProfile } from "@/services/group.service"
+import { startOfBangkokDay } from "@/lib/dates"
+import { verifySlipImage } from "@/lib/slip-verify"
+import { readSlipImage, saveSlipImage } from "@/lib/slip-storage"
+import { fetchMemberProfile, reopenDebt } from "@/services/group.service"
 import { isPaymentQr, maskPromptPay, payQr } from "@/lib/emv-qr"
 import { trackFeature } from "@/lib/feature-events"
 
 export class SplitError extends Error {
-  constructor(public code: "UNAUTHORIZED" | "NOT_FOUND" | "NOT_MEMBER" | "FORBIDDEN" | "INVALID" | "CLOSED" | "HAS_PAYMENTS" | "NO_PARTICIPANTS", public status: number) {
+  constructor(
+    public code: "UNAUTHORIZED" | "NOT_FOUND" | "NOT_MEMBER" | "FORBIDDEN" | "INVALID" | "CLOSED" | "HAS_PAYMENTS" | "NO_PARTICIPANTS"
+      | "NOT_A_SLIP" | "SLIP_PENDING" | "SLIP_USED" | "SLIP_LIMIT" | "NO_DEBT",
+    public status: number,
+  ) {
     super(code)
   }
 }
@@ -70,7 +77,14 @@ export async function billView(billId: string, me: string) {
       shares: Object.fromEntries(split.shares), unclaimed: split.unclaimed, leftover: split.leftover,
       subtotal: split.subtotal, itemsNet: split.itemsNet, total: split.total, adjustment: split.adjustment,
     },
-    debts: bill.debts.map(d => ({ id: d.id, debtorId: d.debtorId, creditorId: d.creditorId, amount: d.amount, status: d.status })),
+    debts: bill.debts.map(d => {
+      // Only the two people a debt is between see its slip details
+      const party = me === d.debtorId || me === d.creditorId
+      return {
+        id: d.id, debtorId: d.debtorId, creditorId: d.creditorId, amount: d.amount, status: d.status,
+        slipAmount: party ? d.slipAmount : null, hasSlip: party && !!d.slipPath, verified: party && !!d.slipRef,
+      }
+    }),
     /** What I scan to pay what I owe on this bill (null when I owe nothing or the payer set no way to pay) */
     payQr: myDebt && payee ? payQr(payee, myDebt.amount) : null,
     /** How I get paid, for my own settings (my own data only) */
@@ -106,6 +120,12 @@ const ActionSchema = z.discriminatedUnion("action", [
   /** Text of the user's own payment QR, decoded from their photo in the browser */
   z.object({ action: z.literal("setPayQr"), payload: z.string().trim().min(8).max(512) }),
   z.object({ action: z.literal("clearPayout") }),
+  /** Debtor: I paid in cash / without a slip (the creditor confirms) */
+  z.object({ action: z.literal("reportCash"), debtId: z.string().uuid() }),
+  /** Creditor: yes, I got it */
+  z.object({ action: z.literal("confirmDebt"), debtId: z.string().uuid() }),
+  /** Creditor: I didn't get it (undoes a slip too) */
+  z.object({ action: z.literal("rejectDebt"), debtId: z.string().uuid() }),
 ])
 
 export async function applyAction(billId: string, me: string, body: unknown) {
@@ -210,6 +230,89 @@ export async function applyAction(billId: string, me: string, body: unknown) {
       await prisma.linePayee.updateMany({ where: { lineUserId: me }, data: { promptPayId: null, qrPayload: null } })
       break
     }
+    case "reportCash": {
+      const debt = bill.debts.find(d => d.id === input.debtId)
+      if (!debt) throw new SplitError("NOT_FOUND", 404)
+      if (debt.debtorId !== me) throw new SplitError("FORBIDDEN", 403)
+      if (debt.status !== "OPEN") throw new SplitError("INVALID", 400)
+      await prisma.groupDebt.update({ where: { id: debt.id }, data: { status: "CLAIMED", reportedAt: new Date(), announcedAt: null } })
+      await trackFeature("group_paid_claim", { source: "group", lineUserId: me })
+      break
+    }
+    case "confirmDebt": {
+      const debt = bill.debts.find(d => d.id === input.debtId)
+      if (!debt) throw new SplitError("NOT_FOUND", 404)
+      if (debt.creditorId !== me) throw new SplitError("FORBIDDEN", 403)
+      if (debt.status !== "OPEN" && debt.status !== "CLAIMED") throw new SplitError("INVALID", 400)
+      await prisma.groupDebt.update({ where: { id: debt.id }, data: { status: "PAID", paidAt: new Date() } })
+      break
+    }
+    case "rejectDebt": {
+      const debt = bill.debts.find(d => d.id === input.debtId)
+      if (!debt) throw new SplitError("NOT_FOUND", 404)
+      if (debt.creditorId !== me) throw new SplitError("FORBIDDEN", 403)
+      if (debt.status !== "CLAIMED" && debt.status !== "PAID") throw new SplitError("INVALID", 400)
+      await reopenDebt(debt)
+      break
+    }
   }
   return billView(billId, me)
+}
+
+/** Largest slip photo accepted (the page shrinks photos well below this before sending) */
+export const MAX_SLIP_BYTES = 3 * 1024 * 1024
+
+/**
+ * The debtor sends their transfer slip from the bill page. It is checked with the bank: an amount
+ * that covers the debt (up to ฿1 over) pays it; anything else, or a check that can't be done right
+ * now, waits for the creditor to confirm with the slip in front of them. The image is kept so both
+ * of them can see it. The page then posts "โอนแล้ว …" into the group and the bot answers.
+ */
+export async function submitSlip(billId: string, me: string, image: Buffer, contentType: string) {
+  if (image.length === 0 || image.length > MAX_SLIP_BYTES || !/^image\/(jpeg|png|webp)$/.test(contentType)) throw new SplitError("INVALID", 400)
+  const bill = await prisma.groupBill.findUniqueOrThrow({ where: { id: billId }, include: { debts: true } })
+  if (bill.status !== "CLOSED") throw new SplitError("INVALID", 400)
+  const debt = bill.debts.find(d => d.debtorId === me && (d.status === "OPEN" || d.status === "CLAIMED"))
+  if (!debt) throw new SplitError("NO_DEBT", 409)
+
+  const checks = await prisma.groupUsageEvent.count({ where: { groupId: bill.groupId, kind: "slip_check", createdAt: { gte: startOfBangkokDay() } } })
+  if (checks >= GROUP_LIMITS.slipChecksPerDay) throw new SplitError("SLIP_LIMIT", 429)
+  await prisma.groupUsageEvent.create({ data: { groupId: bill.groupId, kind: "slip_check", lineUserId: me } })
+
+  const slip = await verifySlipImage(image, contentType)
+  if (!slip.ok && slip.reason === "NOT_A_SLIP") throw new SplitError("NOT_A_SLIP", 422)
+  if (!slip.ok && slip.reason === "PENDING") throw new SplitError("SLIP_PENDING", 409)
+  if (slip.ok && await prisma.groupDebt.count({ where: { slipRef: slip.transRef, id: { not: debt.id } } }) > 0) throw new SplitError("SLIP_USED", 409)
+
+  const ext = contentType === "image/png" ? "png" : contentType === "image/webp" ? "webp" : "jpg"
+  const slipPath = await saveSlipImage(`${bill.groupId}/${debt.id}-${Date.now()}.${ext}`, image, contentType)
+  const paid = slip.ok && slipCovers(debt.amount, slip.amount)
+  await prisma.groupDebt.update({
+    where: { id: debt.id },
+    data: {
+      status: paid ? "PAID" : "CLAIMED",
+      paidAt: paid ? new Date() : null,
+      slipRef: slip.ok ? slip.transRef : null,
+      slipAmount: slip.ok ? slip.amount : null,
+      slipPath: slipPath ?? debt.slipPath,
+      reportedAt: new Date(),
+      announcedAt: null,
+    },
+  })
+  await trackFeature(paid ? "group_slip_paid" : "group_slip_liff", { source: "group", lineUserId: me })
+  return {
+    outcome: paid ? "paid" as const : slip.ok ? "mismatch" as const : "unverified" as const,
+    slipAmount: slip.ok ? slip.amount : null,
+    view: await billView(billId, me),
+  }
+}
+
+/** A debt's slip image, for its debtor or creditor only. */
+export async function slipImage(billId: string, me: string, debtId: string) {
+  const debt = await prisma.groupDebt.findFirst({ where: { id: debtId, billId } })
+  if (!debt?.slipPath) throw new SplitError("NOT_FOUND", 404)
+  if (me !== debt.debtorId && me !== debt.creditorId) throw new SplitError("FORBIDDEN", 403)
+  const image = await readSlipImage(debt.slipPath)
+  if (!image) throw new SplitError("NOT_FOUND", 404)
+  return image
 }

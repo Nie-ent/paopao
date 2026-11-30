@@ -28,6 +28,7 @@ export const FEATURES = {
   group_close: { label: "ปิดบิล", group: "กลุ่ม" },
   group_slip_paid: { label: "ปิดหนี้ด้วยสลิป", group: "กลุ่ม" },
   group_paid_claim: { label: "กดจ่ายแล้ว (เงินสด)", group: "กลุ่ม" },
+  group_slip_liff: { label: "ส่งสลิปในหน้าบิล (รอยืนยัน)", group: "กลุ่ม" },
   group_remind: { label: "ทวงเงิน", group: "กลุ่ม" },
   group_payout: { label: "ตั้งช่องทางรับเงิน", group: "กลุ่ม" },
 } as const

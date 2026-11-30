@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { debtsFor, debtsSettledBy, encodeGroupAction, isDebtsCommand, parseGroupAction, parseSplitCommand, splitBill } from "./group-split"
+import { debtsFor, debtsSettledBy, encodeGroupAction, isDebtsCommand, isPaymentAnnouncement, parseGroupAction, parseSplitCommand, paymentAnnouncement, slipCovers, splitBill } from "./group-split"
 
 const none = { serviceCharge: 0, vat: 0, discount: 0 }
 const sum = (m: Map<string, number>) => Math.round([...m.values()].reduce((s, v) => s + v, 0) * 100) / 100
@@ -103,6 +103,28 @@ describe("debts", () => {
     expect(debtsSettledBy([d1, d2], 80)).toEqual([d2])
     expect(debtsSettledBy([d1, d2], 200)).toEqual([d1, d2])
     expect(debtsSettledBy([d1, d2], 100)).toEqual([])
+  })
+
+  it("a slip rounded up by at most ฿1 still pays, a smaller one never does", () => {
+    const d1 = { id: "1", amount: 248.75, createdAt: new Date("2026-11-01") }
+    const d2 = { id: "2", amount: 100.5, createdAt: new Date("2026-11-02") }
+    expect(debtsSettledBy([d1, d2], 249)).toEqual([d1])
+    expect(debtsSettledBy([d1, d2], 249.75)).toEqual([d1])
+    expect(debtsSettledBy([d1, d2], 101)).toEqual([d2])
+    expect(debtsSettledBy([d1, d2], 350)).toEqual([d1, d2])
+    expect(debtsSettledBy([d1, d2], 248.7)).toEqual([])
+    expect(debtsSettledBy([d1, d2], 249.76)).toEqual([])
+    expect(slipCovers(248.75, 248.75)).toBe(true)
+    expect(slipCovers(248.75, 249.75)).toBe(true)
+    expect(slipCovers(248.75, 249.76)).toBe(false)
+    expect(slipCovers(248.75, 248)).toBe(false)
+  })
+
+  it("recognises the bill page's payment report, not other chat", () => {
+    expect(isPaymentAnnouncement(paymentAnnouncement({ cash: false, amount: "฿249", creditorName: "Nok", billTitle: "ส้มตำ" }))).toBe(true)
+    expect(isPaymentAnnouncement(paymentAnnouncement({ cash: true, amount: "฿249", creditorName: "Nok", billTitle: "ส้มตำ" }))).toBe(true)
+    expect(isPaymentAnnouncement("โอนแล้วนะ")).toBe(false)
+    expect(isPaymentAnnouncement("เดี๋ยวโอนแล้ว ฿20")).toBe(false)
   })
 })
 

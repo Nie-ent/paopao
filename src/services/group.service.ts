@@ -17,13 +17,14 @@ import { verifySlipImage } from "@/lib/slip-verify"
 import { isProActive } from "@/lib/subscription"
 import { liffUrl } from "@/lib/site"
 import {
-  ARM_MS, GROUP_LIMITS, billTotals, debtsSettledBy, isDebtsCommand, isGroupHelpCommand, parseGroupAction, parseSplitCommand, type GroupAction,
+  ARM_MS, GROUP_LIMITS, billTotals, debtsSettledBy, isDebtsCommand, isGroupHelpCommand, isPaymentAnnouncement, parseGroupAction, parseSplitCommand, type GroupAction,
 } from "@/lib/group-split"
 import {
   armedCard, billCard, claimCard, debtsCard, groupWelcomeCard, receiptLimitMessage, remindMessage, slipPaidCard, type DebtRow,
 } from "@/lib/group-cards"
 import { readReceipt, receiptLooksOff } from "@/services/receipt.service"
 import { trackFeature } from "@/lib/feature-events"
+import { deleteSlipImages } from "@/lib/slip-storage"
 import { reply, replyText } from "@/services/line.service"
 
 type Source = { type: string; groupId?: string; roomId?: string; userId?: string }
@@ -125,6 +126,7 @@ export async function handleGroupEvent(event: any) {
       return reply(event.replyToken, [armedCard()], "ส่งรูปใบเสร็จมาได้เลย 📸 (ภายใน 3 นาที)")
     }
     if (isDebtsCommand(text)) return replyDebts(group, event.replyToken)
+    if (isPaymentAnnouncement(text)) return announcePayments(group, userId, event.replyToken)
     if (isGroupHelpCommand(text)) return reply(event.replyToken, [groupWelcomeCard()], "พิมพ์ \"แยกบิล\" แล้วส่งรูปใบเสร็จ")
     return null
   }
@@ -267,7 +269,7 @@ async function processRepaymentSlip(group: Group, userId: string, messageId: str
 
   const { count } = await prisma.groupDebt.updateMany({
     where: { id: { in: settled.map(d => d.id) }, status: { in: ["OPEN", "CLAIMED"] } },
-    data: { status: "PAID", slipRef: slip.transRef, paidAt: new Date() },
+    data: { status: "PAID", slipRef: slip.transRef, slipAmount: slip.amount, paidAt: new Date() },
   })
   if (count === 0) return null
   await trackFeature("group_slip_paid", { source: "group", lineUserId: userId })
@@ -313,11 +315,58 @@ async function handleAction(group: Group, userId: string, replyToken: string, ac
     await prisma.groupDebt.update({ where: { id: debt.id }, data: { status: "PAID", paidAt: new Date() } })
     return replyText(replyToken, `✅ ${creditorName} ได้รับ ${baht(debt.amount)} จาก ${debtorName} แล้ว (${debt.bill.title})`)
   }
-  // reject: back to owing; a slip that paid several debts reopens all of them
+  // reject: back to owing
   if (debt.status !== "CLAIMED" && debt.status !== "PAID") return null
-  const where = debt.slipRef ? { slipRef: debt.slipRef, groupId: group.id } : { id: debt.id }
-  await prisma.groupDebt.updateMany({ where, data: { status: "OPEN", slipRef: null, paidAt: null } })
+  await reopenDebt(debt)
   return replyText(replyToken, `${creditorName} ยังไม่ได้รับเงิน ${baht(debt.amount)} จาก ${debtorName} ยอดนี้กลับเป็นค้างจ่าย`)
+}
+
+/**
+ * The creditor says they weren't paid: the debt is owed again, and its slip (and every other debt
+ * the same slip paid) is dropped, so a corrected slip can be sent.
+ */
+export async function reopenDebt(debt: { id: string; groupId: string; slipRef: string | null }) {
+  const where = debt.slipRef ? { slipRef: debt.slipRef, groupId: debt.groupId } : { id: debt.id }
+  const affected = await prisma.groupDebt.findMany({ where, select: { slipPath: true } })
+  await prisma.groupDebt.updateMany({
+    where,
+    data: { status: "OPEN", slipRef: null, slipAmount: null, slipPath: null, paidAt: null, reportedAt: null, announcedAt: null },
+  })
+  await deleteSlipImages(affected.flatMap(d => (d.slipPath ? [d.slipPath] : [])))
+}
+
+/** How long after a payment report on the bill page the group announcement is accepted */
+const ANNOUNCE_WINDOW_MS = 15 * 60 * 1000
+
+/**
+ * The bill page posted "โอนแล้ว …" into the group as the debtor: answer (as a free reply) with the
+ * card for each payment they reported there that the group hasn't seen yet.
+ */
+async function announcePayments(group: Group, userId: string, replyToken: string) {
+  const debts = await prisma.groupDebt.findMany({
+    where: { groupId: group.id, debtorId: userId, announcedAt: null, reportedAt: { gte: new Date(Date.now() - ANNOUNCE_WINDOW_MS) }, status: { in: ["PAID", "CLAIMED"] } },
+    include: { bill: { select: { title: true } } },
+    orderBy: { reportedAt: "asc" },
+    take: 5,
+  })
+  if (debts.length === 0) return null
+  const { count } = await prisma.groupDebt.updateMany({ where: { id: { in: debts.map(d => d.id) }, announcedAt: null }, data: { announcedAt: new Date() } })
+  if (count === 0) return null
+  const debtorName = await memberName(group, userId)
+  const messages: messagingApi.Message[] = []
+  for (const d of debts) {
+    const creditorName = await memberName(group, d.creditorId)
+    const url = billUrl(d.billId)
+    if (d.status === "PAID") {
+      messages.push(slipPaidCard({ debtorName, creditorName, amount: d.slipAmount ?? d.amount, billTitles: [d.bill.title], firstDebtId: d.id, url }))
+    } else {
+      const note = d.slipAmount != null
+        ? `สลิป ${baht(d.slipAmount)} ไม่ตรงกับยอด ${baht(d.amount)} · ${creditorName} ตรวจแล้วกดยืนยัน`
+        : d.slipPath ? `ตรวจสลิปกับธนาคารไม่ได้ตอนนี้ · ${creditorName} ดูสลิปแล้วกดยืนยัน` : undefined
+      messages.push(claimCard({ debtId: d.id, debtorName, creditorName, amount: d.amount, note, url: d.slipPath ? url : undefined }))
+    }
+  }
+  return reply(replyToken, messages, `${debtorName} จ่ายแล้ว`)
 }
 
 // ── Weekly reminder (the only push) ─────────────────────────────────────────
