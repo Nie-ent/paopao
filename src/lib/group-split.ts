@@ -101,16 +101,32 @@ export function debtsFor(shares: Map<string, number>, paidBy: string) {
 }
 
 /**
+ * How much more than the debt a slip may be and still pay it. Shares come out in satang
+ * (฿248.75) and people round up when they type the amount, so ฿249 pays ฿248.75. Paying less
+ * never counts: the creditor confirms that themselves.
+ */
+export const SLIP_OVERPAY_TOLERANCE = 1
+
+/** A slip of `slipAmount` pays a debt of `debtAmount`: the same, or at most ฿1 more. */
+export function slipCovers(debtAmount: number, slipAmount: number) {
+  const over = toSatang(slipAmount) - toSatang(debtAmount)
+  return over >= 0 && over <= toSatang(SLIP_OVERPAY_TOLERANCE)
+}
+
+/**
  * Which open debts a repayment slip of `amount` settles: one debt of exactly that amount (oldest
- * first), else all of them when it matches their total. Empty when it matches neither.
+ * first), else one the slip covers with the rounding allowance, else all of them when it covers
+ * their total. Empty when it matches none.
  */
 export function debtsSettledBy<T extends { amount: number; createdAt: Date }>(openDebts: T[], amount: number): T[] {
   const cents = toSatang(amount)
   const sorted = [...openDebts].sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
   const exact = sorted.find(d => toSatang(d.amount) === cents)
   if (exact) return [exact]
+  const covered = sorted.find(d => slipCovers(d.amount, amount))
+  if (covered) return [covered]
   const total = sorted.reduce((s, d) => s + toSatang(d.amount), 0)
-  return sorted.length > 1 && total === cents ? sorted : []
+  return sorted.length > 1 && slipCovers(total / 100, amount) ? sorted : []
 }
 
 // ── Commands typed in the group ─────────────────────────────────────────────
@@ -131,7 +147,16 @@ export function parseSplitCommand(text: string): null | { kind: "receipt" } | { 
 }
 
 export const isDebtsCommand = (text: string) => /^(ยอดค้าง|ใครค้าง|ทวง|ทวงเงิน|สรุปบิล.*|debts?)$/i.test(text.trim())
-export const isGroupHelpCommand = (text: string) => /^(เป๋าเป๋า|paopao|วิธีใช้|ช่วยด้วย|help)$/i.test(text.trim())
+/**
+ * What the bill page posts into the group, as the debtor, after they report paying there
+ * ("โอนแล้ว ฿249 ให้ Nok · ร้านส้มตำ"). The bot answers with the matching card, but only for a
+ * report it has on record, so typing it by hand does nothing.
+ */
+export const isPaymentAnnouncement = (text: string) => /^(โอนแล้ว|จ่ายเงินสดแล้ว)\s/.test(text.trim())
+export const paymentAnnouncement = (opts: { cash: boolean; amount: string; creditorName: string; billTitle: string }) =>
+  `${opts.cash ? "จ่ายเงินสดแล้ว" : "โอนแล้ว"} ${opts.amount} ให้ ${opts.creditorName} · ${opts.billTitle}`
+
+export const isGroupHelpCommand =(text: string) => /^(เป๋าเป๋า|paopao|วิธีใช้|ช่วยด้วย|help)$/i.test(text.trim())
 
 /** How long "แยกบิล" waits for the receipt photo */
 export const ARM_MS = 3 * 60 * 1000

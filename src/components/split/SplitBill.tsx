@@ -1,10 +1,11 @@
 "use client"
 
 import { useCallback, useEffect, useRef, useState } from "react"
-import { QRCodeSVG } from "qrcode.react"
 import { Check, Loader2, Minus, Pencil, Plus, Trash2 } from "lucide-react"
 import type { BillView } from "@/features/group/split"
 import { PayoutSettings } from "@/components/split/PayoutSettings"
+import { DebtPayments } from "@/components/split/DebtPayments"
+import { paymentAnnouncement } from "@/lib/group-split"
 
 type Liff = typeof import("@line/liff").default
 type EditItem = { id?: string; name: string; amount: string; discount: string; quantity: string }
@@ -22,6 +23,45 @@ const ERRORS: Record<string, string> = {
   NO_PARTICIPANTS: "ยังไม่มีใครติ๊กรายการ",
   FORBIDDEN: "เฉพาะคนสร้างหรือคนจ่ายบิลเท่านั้น",
   INVALID: "ข้อมูลไม่ถูกต้อง ลองตรวจอีกครั้ง",
+  NOT_A_SLIP: "รูปนี้ไม่ใช่สลิปโอนเงิน หรือ QR บนสลิปไม่ชัด ลองแคปหน้าจอสลิปจากแอปธนาคารอีกครั้ง",
+  SLIP_PENDING: "สลิปนี้ยังไม่เข้าระบบธนาคาร รอสักครู่แล้วส่งใหม่นะ",
+  SLIP_USED: "สลิปนี้ใช้ปิดยอดไปแล้ว",
+  SLIP_LIMIT: "วันนี้กลุ่มนี้ตรวจสลิปครบโควต้าแล้ว กด \"จ่ายเงินสด / ไม่มีสลิป\" ให้คนรับเงินยืนยันแทน",
+  NO_DEBT: "คุณไม่มียอดค้างในบิลนี้แล้ว",
+}
+
+type View = BillView
+
+/** The view with my claim on one item changed, shown before the server answers. */
+function withClaim(view: View, itemId: string, units: number): View {
+  return {
+    ...view,
+    bill: {
+      ...view.bill,
+      items: view.bill.items.map(i => i.id !== itemId ? i : {
+        ...i, claims: [...i.claims.filter(c => c.userId !== view.me), ...(units > 0 ? [{ userId: view.me, units }] : [])],
+      }),
+    },
+  }
+}
+
+/** Phone photos are big: shrink to a size the slip check reads well, as JPEG. The original if that fails. */
+async function shrinkImage(file: File): Promise<Blob> {
+  try {
+    const bitmap = await createImageBitmap(file)
+    const scale = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height))
+    const canvas = document.createElement("canvas")
+    canvas.width = Math.round(bitmap.width * scale); canvas.height = Math.round(bitmap.height * scale)
+    const ctx = canvas.getContext("2d")
+    if (!ctx) return file
+    ctx.fillStyle = "#ffffff"
+    ctx.fillRect(0, 0, canvas.width, canvas.height)
+    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
+    bitmap.close()
+    return await new Promise<Blob>(resolve => canvas.toBlob(b => resolve(b ?? file), "image/jpeg", 0.85))
+  } catch {
+    return file
+  }
 }
 
 /**
@@ -36,6 +76,10 @@ export function SplitBill({ billId }: { billId: string }) {
   const [editing, setEditing] = useState<{ title: string; serviceCharge: string; vat: string; discount: string; printedTotal: string; items: EditItem[] } | null>(null)
   const [confirming, setConfirming] = useState<"close" | "cancel" | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
+  /** Items with a tick on its way to the server */
+  const [pending, setPending] = useState<Record<string, number>>({})
+  /** Bumped by every tick, so an older answer (or a poll) never overwrites a newer tick */
+  const seqRef = useRef(0)
   const liffRef = useRef<Liff | null>(null)
   const tokenRef = useRef<string | null>(null)
 
@@ -67,13 +111,37 @@ export function SplitBill({ billId }: { billId: string }) {
   }, [call])
 
   // Friends tick at the same time: refresh while the bill is open and the page is on screen
+  const ticking = Object.keys(pending).length > 0
   useEffect(() => {
     if (!view || view.bill.status !== "OPEN" || editing) return
     const timer = setInterval(() => {
-      if (document.visibilityState === "visible" && !busy) call().then(setView).catch(() => {})
+      if (document.visibilityState !== "visible" || busy || ticking) return
+      const seq = seqRef.current
+      call().then(data => { if (seq === seqRef.current) setView(data) }).catch(() => {})
     }, POLL_MS)
     return () => clearInterval(timer)
-  }, [view, editing, busy, call])
+  }, [view, editing, busy, ticking, call])
+
+  /** Tick or change my units on an item: shown at once, saved in the background; other items stay usable. */
+  const claim = async (itemId: string, units: number) => {
+    const seq = ++seqRef.current
+    setNotice(null)
+    setView(v => (v ? withClaim(v, itemId, units) : v))
+    setPending(p => ({ ...p, [itemId]: (p[itemId] ?? 0) + 1 }))
+    try {
+      const data = await call({ body: { action: "claim", itemId, units } })
+      if (seq === seqRef.current) setView(data)
+    } catch (e) {
+      setNotice(ERRORS[(e as Error).message] ?? "บันทึกไม่สำเร็จ ลองใหม่อีกครั้ง")
+      call().then(setView).catch(() => {})
+    } finally {
+      setPending(p => {
+        const next = { ...p }
+        if ((next[itemId] = (next[itemId] ?? 1) - 1) <= 0) delete next[itemId]
+        return next
+      })
+    }
+  }
 
   const act = async (key: string, body: unknown) => {
     setBusy(key); setNotice(null)
@@ -102,6 +170,58 @@ export function SplitBill({ billId }: { billId: string }) {
     }
   }
 
+  /** Posts the payment into the group as me; the bot answers with the card. False when it can't (page not opened from the group). */
+  const announce = async (text: string) => {
+    try {
+      if (!liffRef.current) return false
+      await liffRef.current.sendMessages([{ type: "text", text }])
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  const payeeName = (v: View) => v.members.find(m => m.lineUserId === v.bill.paidBy)?.displayName ?? "คนจ่ายบิล"
+
+  const uploadSlip = async (file: File) => {
+    setBusy("slip"); setNotice(null)
+    try {
+      const form = new FormData()
+      form.append("image", await shrinkImage(file), "slip.jpg")
+      const res = await fetch(`/api/split/${billId}/slip`, { method: "POST", headers: { Authorization: `Bearer ${tokenRef.current}` }, body: form })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data.error || "FAILED")
+      const next = data.view as View
+      setView(next)
+      const debt = next.debts.find(d => d.debtorId === next.me)
+      const posted = debt && await announce(paymentAnnouncement({ cash: false, amount: baht(data.slipAmount ?? debt.amount), creditorName: payeeName(next), billTitle: next.bill.title }))
+      const result = data.outcome === "paid" ? "ปิดยอดแล้ว ✅" : data.outcome === "mismatch" ? `ยอดในสลิป ${baht(data.slipAmount)} ไม่ตรง รอ ${payeeName(next)} ยืนยัน` : `รอ ${payeeName(next)} ดูสลิปแล้วยืนยัน`
+      setNotice(posted ? `${result} · แจ้งในกลุ่มแล้ว` : `${result} · แจ้งในกลุ่มไม่ได้ (เปิดหน้านี้จากการ์ดในกลุ่มเพื่อแจ้งอัตโนมัติ)`)
+    } catch (e) {
+      setNotice(ERRORS[(e as Error).message] ?? "ส่งสลิปไม่สำเร็จ ลองใหม่อีกครั้ง")
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const reportCash = async (debt: View["debts"][number]) => {
+    const next = await act("cash", { action: "reportCash", debtId: debt.id })
+    if (!next) return
+    const posted = await announce(paymentAnnouncement({ cash: true, amount: baht(debt.amount), creditorName: payeeName(next), billTitle: next.bill.title }))
+    setNotice(posted ? `แจ้งในกลุ่มแล้ว รอ ${payeeName(next)} ยืนยัน` : `บันทึกแล้ว รอ ${payeeName(next)} ยืนยัน`)
+  }
+
+  const loadSlip = async (debtId: string) => {
+    try {
+      const res = await fetch(`/api/split/${billId}/slip?debt=${encodeURIComponent(debtId)}`, { headers: { Authorization: `Bearer ${tokenRef.current}` }, cache: "no-store" })
+      if (!res.ok) throw new Error()
+      return URL.createObjectURL(await res.blob())
+    } catch {
+      setNotice("เปิดสลิปไม่ได้ ลองใหม่อีกครั้ง")
+      return null
+    }
+  }
+
   if (error) return <Shell><p className="py-16 text-center text-slate-600">{error}</p></Shell>
   if (!view) return <Shell><div className="flex justify-center py-24"><Loader2 className="h-6 w-6 animate-spin text-slate-400" /></div></Shell>
 
@@ -110,7 +230,6 @@ export function SplitBill({ billId }: { billId: string }) {
   const open = bill.status === "OPEN"
   const myShare = split.shares[me] ?? 0
   const people = Object.keys(split.shares).length
-  const myDebt = view.debts.find(d => d.debtorId === me && (d.status === "OPEN" || d.status === "CLAIMED"))
 
   if (editing) {
     const num = (s: string) => Number(s.replace(/,/g, "")) || 0
@@ -195,7 +314,8 @@ export function SplitBill({ billId }: { billId: string }) {
           const who = item.claims.length
             ? item.claims.map(c => (item.quantity > 1 ? `${name(c.userId)} ${c.units}` : name(c.userId))).join(", ")
             : "ยังไม่มีใครเลือก (หารทุกคน)"
-          const setUnits = (units: number) => act(item.id, { action: "claim", itemId: item.id, units: Math.max(0, Math.min(item.quantity, units)) })
+          const setUnits = (units: number) => claim(item.id, Math.max(0, Math.min(item.quantity, units)))
+          const saving = !!pending[item.id]
           const price = (
             <span className="text-right text-sm tabular-nums text-slate-700">
               {item.discount > 0 && <span className="block text-xs text-slate-400 line-through">{baht(item.amount)}</span>}
@@ -205,10 +325,10 @@ export function SplitBill({ billId }: { billId: string }) {
           if (item.quantity === 1) {
             return (
               <li key={item.id}>
-                <button disabled={!open || !!busy} onClick={() => setUnits(myUnits ? 0 : 1)}
+                <button disabled={!open} onClick={() => setUnits(myUnits ? 0 : 1)}
                   className="flex w-full items-start gap-3 px-3 py-3 text-left disabled:cursor-default" aria-pressed={myUnits > 0}>
                   <span className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded border ${myUnits ? "border-[#E5734F] bg-[#E5734F] text-white" : "border-slate-300 bg-white"}`}>
-                    {busy === item.id ? <Loader2 className="h-3 w-3 animate-spin text-slate-400" /> : myUnits > 0 && <Check className="h-3.5 w-3.5" />}
+                    {myUnits > 0 && <Check className="h-3.5 w-3.5" />}
                   </span>
                   <span className="min-w-0 flex-1">
                     <span className="block text-sm font-medium text-slate-900">{item.name}</span>
@@ -230,11 +350,12 @@ export function SplitBill({ billId }: { billId: string }) {
                 </span>
                 {open && (
                   <span className="mt-2 flex items-center gap-2">
-                    <button className={stepBtn} disabled={!!busy || myUnits === 0} aria-label="ลดจำนวนของฉัน" onClick={() => setUnits(myUnits - 1)}><Minus className="h-4 w-4" /></button>
-                    <span className="w-8 text-center text-sm font-semibold tabular-nums" aria-live="polite">{busy === item.id ? <Loader2 className="mx-auto h-4 w-4 animate-spin text-slate-400" /> : myUnits}</span>
-                    <button className={stepBtn} disabled={!!busy || myUnits >= item.quantity} aria-label="เพิ่มจำนวนของฉัน" onClick={() => setUnits(myUnits + 1)}><Plus className="h-4 w-4" /></button>
+                    <button className={stepBtn} disabled={myUnits === 0} aria-label="ลดจำนวนของฉัน" onClick={() => setUnits(myUnits - 1)}><Minus className="h-4 w-4" /></button>
+                    <QuantityInput value={myUnits} max={item.quantity} label={`จำนวน ${item.name} ของฉัน`} onCommit={setUnits} />
+                    <button className={stepBtn} disabled={myUnits >= item.quantity} aria-label="เพิ่มจำนวนของฉัน" onClick={() => setUnits(myUnits + 1)}><Plus className="h-4 w-4" /></button>
+                    {saving && <Loader2 className="h-3.5 w-3.5 animate-spin text-slate-400" aria-label="กำลังบันทึก" />}
                     {taken < item.quantity && (
-                      <button className="text-xs font-medium text-[#E5734F]" disabled={!!busy} onClick={() => setUnits(myUnits + item.quantity - taken)}>
+                      <button className="text-xs font-medium text-[#E5734F]" onClick={() => setUnits(myUnits + item.quantity - taken)}>
                         +ที่เหลือ {item.quantity - taken}
                       </button>
                     )}
@@ -287,19 +408,8 @@ export function SplitBill({ billId }: { billId: string }) {
         </section>
       )}
 
-      {bill.status === "CLOSED" && myDebt && (
-        <div className="rounded-xl border border-slate-200 bg-white p-4 text-center">
-          <p className="text-sm text-slate-600">โอนให้ {name(bill.paidBy)}</p>
-          <p className="text-2xl font-bold">{baht(myDebt.amount)}</p>
-          {view.payQr ? (
-            <>
-              <div className="my-3 flex justify-center"><QRCodeSVG value={view.payQr.payload} size={200} /></div>
-              <p className="text-xs text-slate-500">
-                {view.payQr.exact ? "สแกนด้วยแอปธนาคาร ยอดจะขึ้นให้เอง" : `สแกนด้วยแอปธนาคาร แล้วพิมพ์ยอด ${baht(myDebt.amount)}`} · โอนแล้วส่งสลิปในกลุ่ม ระบบจะปิดยอดให้อัตโนมัติ
-              </p>
-            </>
-          ) : <p className="mt-2 text-xs text-slate-500">{name(bill.paidBy)} ยังไม่ได้ตั้งช่องทางรับเงิน โอนตามช่องทางที่ตกลงกัน แล้วส่งสลิปในกลุ่ม</p>}
-        </div>
+      {bill.status === "CLOSED" && view.debts.length > 0 && (
+        <DebtPayments view={view} name={name} busy={busy} act={act} uploadSlip={uploadSlip} reportCash={reportCash} loadSlip={loadSlip} />
       )}
 
       {bill.paidBy === me && bill.status !== "CANCELLED" && (
@@ -326,7 +436,7 @@ export function SplitBill({ billId }: { billId: string }) {
                 printedTotal: String(bill.printedTotal || ""),
                 items: bill.items.map(i => ({ id: i.id, name: i.name, amount: String(i.amount), discount: String(i.discount || ""), quantity: String(i.quantity) })),
               })}><Pencil className="h-4 w-4" /></button>
-              <button className={primaryBtn} disabled={!!busy || people === 0} onClick={() => setConfirming("close")}>
+              <button className={primaryBtn} disabled={!!busy || ticking || people === 0} onClick={() => setConfirming("close")}>
                 {split.unclaimed.length || split.leftover.length
                   ? `ปิดบิล (${split.unclaimed.length + split.leftover.length} รายการยังเลือกไม่ครบ จะหารทุกคน)`
                   : "ปิดบิลและสรุปยอด"}
@@ -356,6 +466,28 @@ const input = "w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text
 const primaryBtn = "flex w-full flex-1 items-center justify-center rounded-lg bg-[#E5734F] px-3 py-2.5 text-sm font-semibold text-white disabled:opacity-50"
 const stepBtn = "flex h-8 w-8 items-center justify-center rounded-full border border-slate-300 bg-white text-slate-700 disabled:opacity-40"
 const secondaryBtn = "flex w-full flex-1 items-center justify-center rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-sm font-medium text-slate-700 disabled:opacity-50"
+
+/** My units of a many-unit item: type the number, or use − / + beside it. Saved when the field is left or Enter is pressed. */
+function QuantityInput({ value, max, label, onCommit }: { value: number; max: number; label: string; onCommit: (units: number) => void }) {
+  const [draft, setDraft] = useState<string | null>(null)
+  const commit = () => {
+    if (draft === null) return
+    const units = Math.max(0, Math.min(max, Math.round(Number(draft) || 0)))
+    setDraft(null)
+    if (units !== value) onCommit(units)
+  }
+  return (
+    <input
+      className="h-8 w-12 rounded-lg border border-slate-300 bg-white text-center text-sm font-semibold tabular-nums outline-none focus:border-[#E5734F]"
+      type="text" inputMode="numeric" pattern="[0-9]*" aria-label={label} enterKeyHint="done"
+      value={draft ?? String(value)}
+      onFocus={e => { setDraft(String(value)); e.currentTarget.select() }}
+      onChange={e => setDraft(e.target.value.replace(/\D/g, "").slice(0, 3))}
+      onBlur={commit}
+      onKeyDown={e => { if (e.key === "Enter") e.currentTarget.blur() }}
+    />
+  )
+}
 
 function Shell({ children }: { children: React.ReactNode }) {
   return <main className="mx-auto min-h-screen w-full max-w-md space-y-4 bg-slate-50 px-4 pt-5 text-slate-900">{children}</main>

@@ -19,7 +19,7 @@ export function groupWelcomeCard(): FlexMessage {
     body: box("vertical", [
       step("1", "พิมพ์ \"แยกบิล\" แล้วส่งรูปใบเสร็จ", "หรือตอบกลับรูปใบเสร็จด้วยคำว่า \"แยกบิล\" · ไม่มีใบเสร็จ พิมพ์ \"แยกบิล 1200 ค่าห้อง\""),
       step("2", "ทุกคนติ๊กรายการของตัวเอง", "เป๋าเป๋าคิดยอดให้ รวม VAT และ service charge"),
-      step("3", "โอนแล้วส่งสลิปในกลุ่ม", "ยอดตรง ปิดหนี้ให้อัตโนมัติ · พิมพ์ \"ยอดค้าง\" เพื่อดูว่าใครยังไม่จ่าย"),
+      step("3", "โอนแล้วแนบสลิปในหน้าบิล", "ตรวจกับธนาคาร ยอดตรงปิดยอดให้และแจ้งในกลุ่ม · พิมพ์ \"ยอดค้าง\" เพื่อดูว่าใครยังไม่จ่าย"),
       text("เป๋าเป๋าจะไม่อ่านแชทอื่นในกลุ่ม", { size: "xs", color: COLORS.muted, margin: "md" }),
     ], { spacing: "lg", paddingAll: "16px" }),
   }))
@@ -90,11 +90,11 @@ export function debtsCard(rows: DebtRow[], opts: { url?: string; title?: string 
         ], { flex: 0 }),
       ], { spacing: "md" })),
       ...(rows.length > shown.length ? [text(`และอีก ${rows.length - shown.length} รายการ`, { size: "xs", color: COLORS.muted })] : []),
-      text("โอนแล้วส่งสลิปในกลุ่มได้เลย ยอดตรงจะปิดให้อัตโนมัติ · จ่ายเงินสดกด \"จ่ายแล้ว\"", { size: "xs", color: COLORS.muted, margin: "md" }),
+      text("โอนแล้วกดดูบิลเพื่อแนบสลิป (หรือส่งสลิปในกลุ่ม) ยอดตรงจะปิดให้อัตโนมัติ · จ่ายเงินสดกด \"จ่ายแล้ว\"", { size: "xs", color: COLORS.muted, margin: "md" }),
     ], { spacing: "md", paddingAll: "16px" }),
     footer: box("vertical", [
       actionButton({ type: "postback", label: "ทวงทุกคน", data: encodeGroupAction({ kind: "remind" }), displayText: "ทวงทุกคน" }, true),
-      ...(opts.url ? [uriButton("ดู QR พร้อมเพย์และรายละเอียด", opts.url, false)] : []),
+      ...(opts.url ? [uriButton("จ่าย / แนบสลิป", opts.url, false)] : []),
     ], { spacing: "sm" }),
   }))
 }
@@ -117,22 +117,29 @@ export function remindMessage(rows: { debtorId: string; creditorName: string; am
   return { type: "textV2", text: clip(`⏰ ทวงหน่อยนะ\n${lines.join("\n")}\nโอนแล้วส่งสลิปในกลุ่มได้เลย`, 5000), substitution }
 }
 
-/** Debtor said they paid without a slip: the creditor confirms or not. */
-export function claimCard(opts: { debtId: string; debtorName: string; creditorName: string; amount: number }): FlexMessage {
+/**
+ * Debtor said they paid but it couldn't be checked (cash, a slip that doesn't match, or the bank
+ * check is down): the creditor confirms or not. `url` adds a button to see the slip.
+ */
+export function claimCard(opts: { debtId: string; debtorName: string; creditorName: string; amount: number; note?: string; url?: string }): FlexMessage {
   return flex(`${opts.debtorName} บอกว่าจ่าย ${baht(opts.amount)} แล้ว รอ ${opts.creditorName} ยืนยัน`, bubble({
     body: box("vertical", [
       text(`${opts.debtorName} บอกว่าจ่ายแล้ว`, { weight: "bold" }),
       text(`${baht(opts.amount)} ให้ ${opts.creditorName} · ${opts.creditorName} กดยืนยันเมื่อได้รับเงิน`, { size: "xs", color: COLORS.muted }),
+      ...(opts.note ? [callout(opts.note, "warn")] : []),
     ], { spacing: "sm", paddingAll: "16px" }),
-    footer: box("horizontal", [
-      actionButton({ type: "postback", label: "ได้รับแล้ว", data: encodeGroupAction({ kind: "confirm", debtId: opts.debtId }), displayText: "ได้รับเงินแล้ว" }, true),
-      actionButton({ type: "postback", label: "ยังไม่ได้รับ", data: encodeGroupAction({ kind: "reject", debtId: opts.debtId }), displayText: "ยังไม่ได้รับ" }),
+    footer: box("vertical", [
+      box("horizontal", [
+        actionButton({ type: "postback", label: "ได้รับแล้ว", data: encodeGroupAction({ kind: "confirm", debtId: opts.debtId }), displayText: "ได้รับเงินแล้ว" }, true),
+        actionButton({ type: "postback", label: "ยังไม่ได้รับ", data: encodeGroupAction({ kind: "reject", debtId: opts.debtId }), displayText: "ยังไม่ได้รับ" }),
+      ], { spacing: "sm" }),
+      ...(opts.url ? [uriButton("ดูสลิป", opts.url, false)] : []),
     ], { spacing: "sm" }),
   }))
 }
 
 /** A repayment slip matched open debts and closed them. The creditor can undo. */
-export function slipPaidCard(opts: { debtorName: string; creditorName: string; amount: number; billTitles: string[]; firstDebtId: string }): FlexMessage {
+export function slipPaidCard(opts: { debtorName: string; creditorName: string; amount: number; billTitles: string[]; firstDebtId: string; url?: string }): FlexMessage {
   return flex(`✅ ${opts.debtorName} จ่าย ${baht(opts.amount)} ให้ ${opts.creditorName} แล้ว`, bubble({
     body: box("vertical", [
       text(`✅ ${opts.debtorName} จ่ายแล้ว ${baht(opts.amount)}`, { weight: "bold", color: COLORS.income }),
@@ -140,8 +147,9 @@ export function slipPaidCard(opts: { debtorName: string; creditorName: string; a
       text("ตรวจสลิปกับธนาคารแล้ว ถ้าไม่ใช่ยอดนี้ เจ้าของเงินกดยกเลิกได้", { size: "xs", color: COLORS.muted }),
     ], { spacing: "sm", paddingAll: "16px" }),
     footer: box("vertical", [
+      ...(opts.url ? [uriButton("ดูสลิป", opts.url, false)] : []),
       actionButton({ type: "postback", label: "ยกเลิก (ยังไม่ได้รับ)", data: encodeGroupAction({ kind: "reject", debtId: opts.firstDebtId }), displayText: "ยกเลิก ยังไม่ได้รับ" }),
-    ]),
+    ], { spacing: "sm" }),
   }))
 }
 
