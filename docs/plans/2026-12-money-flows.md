@@ -13,7 +13,9 @@ below is one branch and one pull request. Wave 1 runs in parallel; wave 2 starts
 | D. Accounts, transfers, first-run flow | #69 | Merged, migration applied |
 | E. Credit cards | #70 | Merged, migration applied |
 | F. Accounts in LINE/imports, forwarded bank alerts | #71 | Merged (no migration) |
-| G. Bank e-mail alerts | – | Not started: needs an inbound e-mail provider |
+| G. Bank e-mail alerts | – | Paused: try F's forwarded LINE alerts with real users first |
+| H. Card limits and installment plans | – | In progress (wave 3) |
+| I. Monthly salary | – | In progress (wave 3) |
 
 Open product questions: whether the built-in "Transfer In/Out" categories should become real
 transfers (today they still count as income/expense); bank alert formats in F were written from
@@ -193,3 +195,59 @@ SPF/DKIM checks and rate limits.
 B → A → C → D (smallest blast radius first). Conflicts in shared files are resolved at merge time.
 Migrations are applied to production only by the owner (or on their explicit request), in folder
 order, before deploying the code that needs them.
+
+---
+
+## Wave 3 (added 1 December 2026)
+
+Owner decisions: an installment counts as spending **once per billed installment** (not the full
+price on purchase day); a monthly salary is an **expected figure plus a one-tap "record it"
+button**, never recorded by itself.
+
+| Workstream | Branch | Migration folder (exact name) |
+|---|---|---|
+| H. Card limits and installment plans | `feat/card-installments` | `20261208120000_card_installments` |
+| I. Monthly salary | `feat/monthly-salary` | `20261208130000_monthly_salary` |
+
+Ownership: H owns the accounts page and its components, `src/lib/credit-cards*.ts`, new
+installment files, the cron route that posts installments, and a "ผ่อน/แบ่งจ่าย" action on card
+transactions in the transactions list. I owns settings (payday/salary), `/setup`, the dashboard,
+`src/lib/pay-cycle.ts`, `src/lib/fixed-costs.ts`, `src/lib/finance-context.ts`, AI insight.
+Neither touches `line.service.ts` or group code. Shared files as before.
+
+### H. Card limits and installment plans
+
+- `Account.creditLimit Decimal(12,2)?` (cards only).
+- `InstallmentPlan`: user, card account, name, principal, months (2–60), optional total
+  interest/fee, purchase date, first billed cycle, category, note (encrypted like other free
+  text), `postedCount` (installments already posted), `closedAt` (paid off / cancelled).
+- Per-installment amount = (principal + fee) / months in satang; the last one takes the remainder.
+- Each billed installment is a normal `Transaction` (EXPENSE, the plan's category, `accountId` =
+  the card, dated at that cycle's statement close, or monthly from the first billed date when the
+  card has no statement day) with `installmentPlanId` + `installmentNo`, unique together. All
+  reports, charts, AI and the card's statement figures then include it with no special cases.
+- Posting is idempotent and driven by `postedCount`: a daily cron (and lazily when the user opens
+  /accounts) posts installments whose date has come and bumps `postedCount`. Because it never
+  looks for "missing rows", a user deleting an installment row, or workstream C's reset, never
+  makes it reappear. C's reset of **all** transactions also closes the user's plans.
+- Card shows: limit, **available credit = limit − owed − remaining unbilled installments**, and a
+  list of plans (paid n/N, left, ends month). Actions: add plan; **pay off** (posts the whole
+  remainder as one installment now and closes the plan); **cancel** (stops future postings).
+- Convert a recorded card purchase into a plan ("ผ่อน/แบ่งจ่าย" on the row): one database
+  transaction removes the original expense and creates the plan from its amount, date, category
+  and note.
+- Unit tests: amounts and rounding, schedule dates (short months, cards with/without statement
+  day), available credit, idempotent posting.
+
+### I. Monthly salary
+
+- `User.monthlySalary Decimal(12,2)?` (take-home). Set next to payday in settings and on the
+  payday step of `/setup`.
+- "Salary received this cycle" = any INCOME in the `Salary` category within the pay cycle.
+- Until received: the dashboard uses the salary as **expected income** for the cycle (clearly
+  labelled as expected) in what's left and the daily allowance.
+- From payday on, while not received: a dismissible card "บันทึกเงินเดือนรอบนี้ ฿X" that records
+  it in one tap (amount editable; default account; Salary category). Dismissal is per cycle.
+- Show spending as a share of salary for the cycle. Fixed costs compare against salary when the
+  month's income hasn't arrived. AI finance context and the monthly insight know the salary.
+- Unit tests for expected-income, received detection and allowance with/without salary.
