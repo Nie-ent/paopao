@@ -10,6 +10,7 @@ import { UserAvatar } from "@/components/ui/user-avatar"
 import { CategorySettingsCard } from "@/components/settings/CategorySettingsCard"
 import { BriefFrequencySetting } from "@/components/settings/BriefFrequencySetting"
 import { PaydaySetting } from "@/components/settings/PaydaySetting"
+import { DataSettings } from "@/components/settings/DataSettings"
 import { LanguageToggle } from "@/components/layouts/LanguageToggle"
 import { useTour } from "@/components/tour/TourProvider"
 import { signOut } from "@/features/auth/actions"
@@ -113,6 +114,9 @@ export default function SettingsPage() {
         <Row icon={Sparkles} title={t("updates.title")} href="/updates" />
         <Row icon={FileText} title={t("settings2.privacy")} href="/privacy" />
       </Group>
+
+      {/* Recent statement imports (undo) and the reset-data danger zone */}
+      <DataSettings />
 
       <form action={signOut}><SignOutButton label={t("settings.logout")} /></form>
 

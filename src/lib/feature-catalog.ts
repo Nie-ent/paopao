@@ -15,6 +15,8 @@ export const FEATURES = {
   web_insight: { label: "Insight หน้าแรก", group: "เว็บ" },
   web_advice: { label: "คำแนะนำการเงิน AI", group: "เว็บ" },
   web_statement: { label: "นำเข้า statement", group: "เว็บ" },
+  web_import_undo: { label: "ยกเลิกการนำเข้า statement", group: "เว็บ" },
+  web_data_reset: { label: "ล้างข้อมูล", group: "เว็บ" },
   web_goal: { label: "สร้างเป้าหมาย", group: "เว็บ" },
   web_recurring_bill: { label: "บันทึกค่าใช้จ่ายประจำ", group: "เว็บ" },
   web_quest: { label: "รับรางวัลภารกิจ", group: "เว็บ" },

@@ -66,13 +66,19 @@ export function billCard(opts: { title: string; total: number; itemCount: number
   }))
 }
 
-export type DebtRow = { debtId: string; debtorName: string; creditorName: string; amount: number; billTitle: string; claimed: boolean }
+/** One open debt. `url` is its bill page, where the debtor pays (QR, slip, cash) and the payee confirms. */
+export type DebtRow = { debtId: string; debtorName: string; creditorName: string; amount: number; billTitle: string; claimed: boolean; url: string }
 
-/** Who still owes whom in this group, with "I paid" buttons and a remind-everyone button. */
-export function debtsCard(rows: DebtRow[], opts: { url?: string; title?: string } = {}): FlexMessage | messagingApi.TextMessage {
+/**
+ * Who still owes whom in this group. Paying happens on the bill page, so the card only informs:
+ * one "จ่าย / แนบสลิป" button (to `url`, the latest bill) and "ทวงทุกคน". When the debts span
+ * several bills, each row also links its own bill, since a bill page only pays that bill.
+ */
+export function debtsCard(rows: DebtRow[], opts: { url: string; title?: string }): FlexMessage | messagingApi.TextMessage {
   if (rows.length === 0) return { type: "text", text: "ไม่มียอดค้างในกลุ่มนี้แล้ว 🎉" }
   const shown = rows.slice(0, FLEX_LIMITS.rows)
   const total = rows.reduce((s, r) => s + r.amount, 0)
+  const severalBills = new Set(rows.map(r => r.url)).size > 1
   return flex(`ยอดค้างในกลุ่ม ${baht(total)} (${rows.length} รายการ)`, bubble({
     header: header(opts.title ?? "ยอดค้างในกลุ่ม", baht(total)),
     body: box("vertical", [
@@ -83,45 +89,80 @@ export function debtsCard(rows: DebtRow[], opts: { url?: string; title?: string 
         ], { flex: 1 }),
         box("vertical", [
           text(baht(r.amount), { weight: "bold", align: "end", color: COLORS.expense }),
-          ...(r.claimed ? [] : [text("จ่ายแล้ว", {
+          ...(severalBills ? [text("ดูบิล", {
             size: "xs", align: "end", color: COLORS.primary, decoration: "underline",
-            action: { type: "postback", label: "จ่ายแล้ว", data: encodeGroupAction({ kind: "paid", debtId: r.debtId }), displayText: `จ่ายแล้ว ${baht(r.amount)}` },
-          })]),
+            action: { type: "uri", label: "ดูบิล", uri: r.url },
+          })] : []),
         ], { flex: 0 }),
       ], { spacing: "md" })),
       ...(rows.length > shown.length ? [text(`และอีก ${rows.length - shown.length} รายการ`, { size: "xs", color: COLORS.muted })] : []),
-      text("โอนแล้วกดดูบิลเพื่อแนบสลิป (หรือส่งสลิปในกลุ่ม) ยอดตรงจะปิดให้อัตโนมัติ · จ่ายเงินสดกด \"จ่ายแล้ว\"", { size: "xs", color: COLORS.muted, margin: "md" }),
+      text("กด \"จ่าย / แนบสลิป\" เพื่อสแกน QR แล้วแนบสลิป ยอดตรงปิดให้อัตโนมัติ · จ่ายเงินสดก็แจ้งในหน้าบิลได้", { size: "xs", color: COLORS.muted, margin: "md" }),
     ], { spacing: "md", paddingAll: "16px" }),
     footer: box("vertical", [
-      actionButton({ type: "postback", label: "ทวงทุกคน", data: encodeGroupAction({ kind: "remind" }), displayText: "ทวงทุกคน" }, true),
-      ...(opts.url ? [uriButton("จ่าย / แนบสลิป", opts.url, false)] : []),
+      uriButton("จ่าย / แนบสลิป", opts.url),
+      actionButton({ type: "postback", label: "ทวงทุกคน", data: encodeGroupAction({ kind: "remind" }), displayText: "ทวงทุกคน" }),
     ], { spacing: "sm" }),
+  }))
+}
+
+export type BillSummaryRow = { debtorName: string; amount: number; status: "OPEN" | "CLAIMED" | "PAID" }
+
+/**
+ * Reply to "สรุปบิล …", which the bill page posts when the bill is closed: what each person owes
+ * the payer, and one button to the bill page, where each viewer sees a QR with their own amount.
+ */
+export function billSummaryCard(opts: { title: string; total: number; payerName: string; rows: BillSummaryRow[]; url: string }): FlexMessage {
+  const shown = opts.rows.slice(0, FLEX_LIMITS.rows)
+  const owed = opts.rows.some(r => r.status !== "PAID")
+  const status = (r: BillSummaryRow) => r.status === "PAID" ? text("จ่ายแล้ว ✓", { size: "xs", align: "end", color: COLORS.income })
+    : r.status === "CLAIMED" ? text("รอยืนยัน", { size: "xs", align: "end", color: COLORS.warnText })
+      : text("ยังไม่จ่าย", { size: "xs", align: "end", color: COLORS.muted })
+  return flex(`สรุปบิล ${clip(opts.title, 60)} ${baht(opts.total)}: ${opts.rows.length ? `โอนให้ ${opts.payerName}` : "ไม่มียอดต้องโอนคืน"}`, bubble({
+    header: header("🧾 สรุปบิล", baht(opts.total)),
+    body: box("vertical", [
+      text(clip(opts.title, 60), { weight: "bold", size: "md" }),
+      text(opts.rows.length ? `ทุกคนโอนให้ ${clip(opts.payerName, 30)}` : `${clip(opts.payerName, 30)} จ่ายคนเดียว ไม่มีใครต้องโอนคืน`, { size: "xs", color: COLORS.muted }),
+      ...shown.map(r => box("horizontal", [
+        text(clip(r.debtorName, 24), { flex: 1 }),
+        box("vertical", [
+          text(baht(r.amount), { weight: "bold", align: "end", color: r.status === "PAID" ? COLORS.muted : COLORS.expense }),
+          status(r),
+        ], { flex: 0 }),
+      ], { spacing: "md", margin: "md" })),
+      ...(opts.rows.length > shown.length ? [text(`และอีก ${opts.rows.length - shown.length} คน`, { size: "xs", color: COLORS.muted })] : []),
+      ...(owed ? [text("กดปุ่มด้านล่าง แต่ละคนจะเห็น QR พร้อมยอดของตัวเอง โอนแล้วแนบสลิปในหน้าบิล", { size: "xs", color: COLORS.muted, margin: "lg" })] : []),
+    ], { spacing: "sm", paddingAll: "16px" }),
+    footer: box("vertical", [uriButton(owed ? "จ่าย / แนบสลิป" : "ดูบิล", opts.url, owed)]),
   }))
 }
 
 /**
  * Reminder that @mentions everyone who owes (LINE notifies them). Mentions only work in textV2;
- * LINE allows 20 per message.
+ * LINE allows 20 per message. `url` is the debt's bill page: with one bill the link goes at the
+ * end; with several, each person gets the link to the bill of their latest debt.
  */
-export function remindMessage(rows: { debtorId: string; creditorName: string; amount: number }[]): messagingApi.TextMessageV2 | messagingApi.TextMessage {
-  const byDebtor = new Map<string, { creditorName: string; amount: number }[]>()
+export function remindMessage(rows: { debtorId: string; creditorName: string; amount: number; url: string }[]): messagingApi.TextMessageV2 | messagingApi.TextMessage {
+  const byDebtor = new Map<string, { creditorName: string; amount: number; url: string }[]>()
   for (const r of rows) byDebtor.set(r.debtorId, [...(byDebtor.get(r.debtorId) ?? []), r])
   const debtors = [...byDebtor].slice(0, 20)
   if (debtors.length === 0) return { type: "text", text: "ไม่มียอดค้างในกลุ่มนี้แล้ว 🎉" }
+  const urls = new Set(debtors.flatMap(([, debts]) => debts.map(d => d.url)))
   const substitution: Record<string, messagingApi.SubstitutionObject> = {}
   const lines = debtors.map(([debtorId, debts], i) => {
     substitution[`u${i}`] = { type: "mention", mentionee: { type: "user", userId: debtorId } } as messagingApi.MentionSubstitutionObject
     const owed = debts.map(d => `${baht(d.amount)} ให้ ${d.creditorName}`).join(", ")
-    return `{u${i}} ค้าง ${owed}`
+    return `{u${i}} ค้าง ${owed}${urls.size > 1 ? `\n${debts.at(-1)!.url}` : ""}`
   })
-  return { type: "textV2", text: clip(`⏰ ทวงหน่อยนะ\n${lines.join("\n")}\nโอนแล้วส่งสลิปในกลุ่มได้เลย`, 5000), substitution }
+  const footer = urls.size === 1 ? `จ่าย / แนบสลิปที่นี่ 👉 ${[...urls][0]}` : "กดลิงก์ของตัวเองเพื่อจ่าย / แนบสลิป"
+  return { type: "textV2", text: clip(`⏰ ทวงหน่อยนะ\n${lines.join("\n")}\n${footer}`, 5000), substitution }
 }
 
 /**
  * Debtor said they paid but it couldn't be checked (cash, a slip that doesn't match, or the bank
- * check is down): the creditor confirms or not. `url` adds a button to see the slip.
+ * check is down): the payee confirms with one tap. `url` is the bill page ("ดูสลิป" when there is a
+ * slip to look at there, otherwise "ดูบิล").
  */
-export function claimCard(opts: { debtId: string; debtorName: string; creditorName: string; amount: number; note?: string; url?: string }): FlexMessage {
+export function claimCard(opts: { debtId: string; debtorName: string; creditorName: string; amount: number; note?: string; url: string; hasSlip?: boolean }): FlexMessage {
   return flex(`${opts.debtorName} บอกว่าจ่าย ${baht(opts.amount)} แล้ว รอ ${opts.creditorName} ยืนยัน`, bubble({
     body: box("vertical", [
       text(`${opts.debtorName} บอกว่าจ่ายแล้ว`, { weight: "bold" }),
@@ -133,7 +174,7 @@ export function claimCard(opts: { debtId: string; debtorName: string; creditorNa
         actionButton({ type: "postback", label: "ได้รับแล้ว", data: encodeGroupAction({ kind: "confirm", debtId: opts.debtId }), displayText: "ได้รับเงินแล้ว" }, true),
         actionButton({ type: "postback", label: "ยังไม่ได้รับ", data: encodeGroupAction({ kind: "reject", debtId: opts.debtId }), displayText: "ยังไม่ได้รับ" }),
       ], { spacing: "sm" }),
-      ...(opts.url ? [uriButton("ดูสลิป", opts.url, false)] : []),
+      uriButton(opts.hasSlip ? "ดูสลิป" : "ดูบิล", opts.url, false),
     ], { spacing: "sm" }),
   }))
 }
