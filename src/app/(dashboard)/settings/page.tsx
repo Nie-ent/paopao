@@ -9,6 +9,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { UserAvatar } from "@/components/ui/user-avatar"
 import { CategorySettingsCard } from "@/components/settings/CategorySettingsCard"
 import { BriefFrequencySetting } from "@/components/settings/BriefFrequencySetting"
+import { ConfirmBeforeSaveSetting } from "@/components/settings/ConfirmBeforeSaveSetting"
 import { PaydaySetting } from "@/components/settings/PaydaySetting"
 import { DataSettings } from "@/components/settings/DataSettings"
 import { LanguageToggle } from "@/components/layouts/LanguageToggle"
@@ -101,6 +102,7 @@ export default function SettingsPage() {
       </Group>
 
       <Group title={t("settings2.group_line")}>
+        <ConfirmBeforeSaveSetting />
         <BriefFrequencySetting />
         <Row icon={Bell} title={t("settings.budget_title")} desc={t("settings.budget_desc")}
           right={<span className="shrink-0 rounded-full bg-emerald-500/10 px-2 py-0.5 text-xs font-medium text-emerald-600">{t("settings.enabled")}</span>} />

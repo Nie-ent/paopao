@@ -8,7 +8,7 @@ import { th } from "@/i18n/messages"
 import { siteUrl } from "@/lib/site"
 import { buildMorningBrief, summarizeDay } from "@/lib/morning-brief"
 import { encodeSummaryAnswer, SUMMARY_PERIODS, type Summary, type SummaryPeriod } from "@/lib/summary"
-import { EDITABLE_ITEMS, encodeEntryAction, type DraftItem } from "@/lib/pending-entry"
+import { EDITABLE_ITEMS, encodeEntryAction, encodeSavedAction, type DraftItem } from "@/lib/pending-entry"
 
 type FlexMessage = messagingApi.FlexMessage
 type FlexBox = messagingApi.FlexBox
@@ -108,6 +108,13 @@ export function flex(altText: string, contents: messagingApi.FlexContainer, quic
 
 // ---------- cards ----------
 
+const postback = (label: string, data: string, displayText?: string): messagingApi.PostbackAction =>
+  ({ type: "postback", label: clip(label, FLEX_LIMITS.buttonLabel), data, ...(displayText ? { displayText } : {}) })
+
+const smallButton = (action: Action): messagingApi.FlexButton =>
+  ({ type: "button", style: "link", color: COLORS.primary, height: "sm", action, flex: 1 })
+
+
 export type RecordedItem = { type: "INCOME" | "EXPENSE"; amount: number; category: string; categoryColor?: string | null; note?: string | null }
 export type Duplicate = { date: Date; amount: number }
 
@@ -119,20 +126,36 @@ export function budgetTone(ratioPercent: number) {
   return null
 }
 
-/** Reply after recording one or more transactions (typed, slip photo or a bill answer). */
-export function recordedCard(opts: { items: RecordedItem[]; dashboardUrl: string; now?: Date; budgetRatio?: number | null; duplicates?: Duplicate[]; notices?: string[] }): FlexMessage {
+/**
+ * Reply after recording one or more transactions (typed, slip photo or a bill answer). With
+ * `savedIds` (one per item, at most EDITABLE_ITEMS) each item gets "change amount / category /
+ * income ↔ expense" buttons and the card an "undo" button, acting on those saved transactions.
+ */
+export function recordedCard(opts: { items: RecordedItem[]; dashboardUrl: string; now?: Date; budgetRatio?: number | null; duplicates?: Duplicate[]; notices?: string[]; savedIds?: string[] }): FlexMessage {
   const { items, dashboardUrl, now = new Date(), budgetRatio, duplicates = [], notices = [] } = opts
+  const ids = opts.savedIds && opts.savedIds.length === items.length && items.length > 0 && items.length <= EDITABLE_ITEMS ? opts.savedIds : null
   const shown = items.slice(0, FLEX_LIMITS.rows)
-  const rows: FlexComponent[] = shown.map(item => {
+  const rows: FlexComponent[] = []
+  shown.forEach((item, index) => {
     const sign = item.type === "INCOME" ? "+" : "−"
-    return box("horizontal", [
+    if (ids && index > 0) rows.push({ type: "separator", color: COLORS.border, margin: "md" })
+    rows.push(box("horizontal", [
       dot(item.categoryColor || (item.type === "INCOME" ? COLORS.income : COLORS.expense)),
       box("vertical", [
         text(categoryLabel(item.category), { weight: "bold" }),
         ...(item.note ? [text(item.note, { size: "xs", color: COLORS.muted })] : []),
       ], { flex: 1 }),
       text(`${sign}${baht(item.amount)}`, { weight: "bold", align: "end", flex: 0, wrap: false, color: item.type === "INCOME" ? COLORS.income : COLORS.expense }),
-    ], { spacing: "md" })
+    ], { spacing: "md" }))
+    if (ids) {
+      // Same chips as the confirm card, acting on the saved transaction
+      rows.push(box("horizontal", [
+        chip(postback("แก้ยอด", encodeSavedAction({ action: "amount", ids, index }), "แก้ยอด")),
+        chip(postback("แก้หมวด", encodeSavedAction({ action: "pickCategory", ids, index }), "เปลี่ยนหมวด")),
+        chip(postback(item.type === "INCOME" ? "เป็นรายจ่าย" : "เป็นรายรับ", encodeSavedAction({ action: "flipType", ids, index }))),
+        filler(),
+      ], { spacing: "sm", margin: "sm" }))
+    }
   })
   if (items.length > shown.length) rows.push(text(`และอีก ${items.length - shown.length} รายการ`, { size: "xs", color: COLORS.muted }))
 
@@ -156,17 +179,17 @@ export function recordedCard(opts: { items: RecordedItem[]; dashboardUrl: string
   return flex(alt, bubble({
     header: header(title, bkkDate(now)),
     body: box("vertical", rows, { spacing: "md", paddingAll: "16px" }),
-    footer: box("vertical", [uriButton("ดูแดชบอร์ด", dashboardUrl, false)], { paddingTop: "0px" }),
+    footer: ids
+      ? box("vertical", [
+          smallButton(postback(items.length > 1 ? `ยกเลิกทั้ง ${items.length} รายการ` : "ยกเลิกรายการนี้", encodeSavedAction({ action: "undo", ids }), "ยกเลิก")),
+          uriButton("ดูแดชบอร์ด", dashboardUrl, false),
+          text("บันทึกผิด? แก้หรือยกเลิกได้ภายใน 24 ชม.", { size: "xxs", color: COLORS.muted, align: "center" }),
+        ], { paddingTop: "0px" })
+      : box("vertical", [uriButton("ดูแดชบอร์ด", dashboardUrl, false)], { paddingTop: "0px" }),
   }))
 }
 
 // ---------- confirm before saving ----------
-
-const postback = (label: string, data: string, displayText?: string): messagingApi.PostbackAction =>
-  ({ type: "postback", label: clip(label, FLEX_LIMITS.buttonLabel), data, ...(displayText ? { displayText } : {}) })
-
-const smallButton = (action: Action): messagingApi.FlexButton =>
-  ({ type: "button", style: "link", color: COLORS.primary, height: "sm", action, flex: 1 })
 
 /**
  * What the bot read, before anything is saved: each item with "change amount", "change category"
@@ -224,13 +247,22 @@ export function confirmCard(opts: { draftId: string; items: (DraftItem & { categ
 
 /** Quick-reply buttons to pick another category for one draft item */
 export function categoryPickerMessage(draftId: string, index: number, item: DraftItem, choices: string[]): messagingApi.TextMessage {
+  return pickerMessage(item, choices, category => encodeEntryAction({ action: "setCategory", draftId, index, category }))
+}
+
+/** Quick-reply buttons to pick another category for one saved transaction (the "saved" card) */
+export function savedCategoryPickerMessage(ids: string[], index: number, item: DraftItem, choices: string[]): messagingApi.TextMessage {
+  return pickerMessage(item, choices, category => encodeSavedAction({ action: "setCategory", ids, index, category }))
+}
+
+function pickerMessage(item: DraftItem, choices: string[], dataFor: (category: string) => string): messagingApi.TextMessage {
   return {
     type: "text",
     text: `เลือกหมวดใหม่ให้ "${item.note || categoryLabel(item.category)}" (ตอนนี้: ${categoryLabel(item.category)}) จากปุ่มด้านล่างครับ`,
     quickReply: {
       items: choices.slice(0, 13).map(category => ({
         type: "action" as const,
-        action: postback(clip(categoryLabel(category), FLEX_LIMITS.quickReplyLabel), encodeEntryAction({ action: "setCategory", draftId, index, category }), categoryLabel(category)),
+        action: postback(clip(categoryLabel(category), FLEX_LIMITS.quickReplyLabel), dataFor(category), categoryLabel(category)),
       })),
     },
   }
