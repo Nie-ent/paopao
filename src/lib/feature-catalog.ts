@@ -20,6 +20,9 @@ export const FEATURES = {
   web_quest: { label: "รับรางวัลภารกิจ", group: "เว็บ" },
   web_reward: { label: "แลกของรางวัล", group: "เว็บ" },
   trial_start: { label: "เริ่มทดลอง Pro", group: "เว็บ" },
+  web_account: { label: "เพิ่ม/ตั้งบัญชีเงิน", group: "เว็บ" },
+  web_transfer: { label: "โอนระหว่างบัญชี", group: "เว็บ" },
+  web_reconcile: { label: "ปรับยอดให้ตรงธนาคาร", group: "เว็บ" },
   // LINE groups
   group_join: { label: "เชิญบอทเข้ากลุ่ม", group: "กลุ่ม" },
   group_receipt: { label: "แยกบิลจากใบเสร็จ", group: "กลุ่ม" },
@@ -50,4 +53,5 @@ export function featureGroup(key: string) {
 const PAGE_LABELS: Record<string, string> = {
   "/": "แดชบอร์ด", "/transactions": "รายการ", "/bills": "ค่าใช้จ่ายคงที่", "/goals": "เป้าหมาย", "/chat": "แชท AI",
   "/ai-insights": "คำแนะนำ AI", "/rewards": "รางวัล", "/subscription": "แพ็กเกจ", "/invite": "ชวนเพื่อน", "/settings": "ตั้งค่า", "/updates": "อัปเดต",
+  "/accounts": "บัญชีเงิน", "/setup": "ตั้งค่าครั้งแรก",
 }

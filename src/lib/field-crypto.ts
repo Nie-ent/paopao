@@ -22,6 +22,8 @@ export const ENCRYPTED_FIELDS: Record<string, { strings?: string[]; json?: strin
   PendingEntry: { json: ["items"] },
   LinePayee: { strings: ["promptPayId", "qrPayload"] },
   AiInsight: { strings: ["headline", "report"] },
+  AccountTransfer: { strings: ["note"] },
+  AccountAdjustment: { strings: ["note"] },
 }
 
 export const PREFIX = "enc:v1:"

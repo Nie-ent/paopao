@@ -37,6 +37,9 @@ const prismaClientSingleton = () => {
         groupBill: { serviceCharge: asNumber('serviceCharge'), vat: asNumber('vat'), discount: asNumber('discount'), printedTotal: asNumberOrNull('printedTotal') },
         groupBillItem: { amount: asNumber('amount'), discount: asNumber('discount') },
         groupDebt: { amount: asNumber('amount'), slipAmount: asNumberOrNull('slipAmount') },
+        account: { openingBalance: asNumber('openingBalance') },
+        accountTransfer: { amount: asNumber('amount') },
+        accountAdjustment: { amount: asNumber('amount') },
       },
     })
 }
