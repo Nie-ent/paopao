@@ -55,7 +55,7 @@ async function getOrCreateUser(lineId: string) {
 /**
  * Checks and resets AI quota if a new month has started.
  */
-async function checkAndResetAiQuota(user: User) {
+async function checkAndResetAiQuota<U extends Pick<User, "id" | "aiQuotaResetDate">>(user: U) {
   const now = new Date();
   if (!user.aiQuotaResetDate || now >= user.aiQuotaResetDate) {
     const { year, month } = bangkokParts(now);
@@ -1012,7 +1012,7 @@ type AlertHandling = { handled: true } | { handled: false; extracted?: SlipTrans
  * as decideEntryFlow says). Returns handled: false for anything that isn't a single alert, with
  * what the AI read when it was asked, so the message isn't read twice.
  */
-async function handleBankAlertText(user: User, replyToken: string, raw: string, userCategories: string[], receivedAt: Date): Promise<AlertHandling> {
+async function handleBankAlertText(user: Pick<User, "id" | "confirmBeforeSave">, replyToken: string, raw: string, userCategories: string[], receivedAt: Date): Promise<AlertHandling> {
   let alert: BankAlert | null = parseBankAlert(raw, receivedAt);
   let ai: ExtractedTransaction | null = null;
   if (!alert) {
