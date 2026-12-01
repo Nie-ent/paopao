@@ -24,8 +24,11 @@ export type FixedCostSummary = {
   optional: number
   /** Bills without a usual amount (not counted in the totals) */
   withoutAmount: number
-  /** Average monthly income over the last months with data, or null when there is none */
+  /** Average monthly income over the last months with data (or the monthly salary: see
+   * incomeSource), or null when there is none */
   avgIncome: number | null
+  /** What avgIncome is: the average of recorded income, or the user's monthly salary (src/lib/salary.ts) */
+  incomeSource: "average" | "salary" | null
   /** Share of income already committed, 0–100+, or null without income */
   percentOfIncome: number | null
   /** Income left after fixed costs, or null without income */
@@ -33,7 +36,7 @@ export type FixedCostSummary = {
   items: { name: string; category: string; monthly: number; essential: boolean }[]
 }
 
-export function summarizeFixedCosts(bills: FixedBill[], avgIncome: number | null): FixedCostSummary {
+export function summarizeFixedCosts(bills: FixedBill[], avgIncome: number | null, incomeSource: "average" | "salary" = "average"): FixedCostSummary {
   const active = bills.filter(b => b.active)
   const items = active.map(b => ({ name: b.name, category: b.category, monthly: monthlyAmount(b), essential: b.essential }))
     .sort((a, b) => b.monthly - a.monthly)
@@ -46,6 +49,7 @@ export function summarizeFixedCosts(bills: FixedBill[], avgIncome: number | null
     optional: sum(items.filter(i => !i.essential).map(i => i.monthly)),
     withoutAmount: active.filter(b => !b.amount).length,
     avgIncome: income === null ? null : roundMoney(income),
+    incomeSource: income === null ? null : incomeSource,
     percentOfIncome: income === null ? null : Math.round((total / income) * 100),
     freeCash: income === null ? null : roundMoney(income - total),
     items,
@@ -134,11 +138,11 @@ export function fixedCostContext(s: FixedCostSummary, lang: "th" | "en") {
     ? [
         `- ค่าใช้จ่ายคงที่ต่อเดือน: ${baht(s.total)} (จำเป็น ${baht(s.essential)}, ตัดได้ ${baht(s.optional)})`,
         `- รายการ: ${list}`,
-        s.avgIncome !== null ? `- รายรับเฉลี่ยต่อเดือน: ${baht(s.avgIncome)} → ค่าใช้จ่ายคงที่คิดเป็น ${s.percentOfIncome}% เหลือเงินใช้ได้หลังหักค่าใช้จ่ายคงที่ ${baht(s.freeCash!)}` : "- ยังไม่มีข้อมูลรายรับ",
+        s.avgIncome !== null ? `- ${s.incomeSource === "salary" ? "เงินเดือน (ที่ผู้ใช้ตั้งไว้)" : "รายรับเฉลี่ยต่อเดือน"}: ${baht(s.avgIncome)} → ค่าใช้จ่ายคงที่คิดเป็น ${s.percentOfIncome}% เหลือเงินใช้ได้หลังหักค่าใช้จ่ายคงที่ ${baht(s.freeCash!)}` : "- ยังไม่มีข้อมูลรายรับ",
       ].join("\n")
     : [
         `- Fixed costs per month: ${baht(s.total)} (essential ${baht(s.essential)}, optional ${baht(s.optional)})`,
         `- Items: ${list}`,
-        s.avgIncome !== null ? `- Average monthly income: ${baht(s.avgIncome)} → fixed costs are ${s.percentOfIncome}%, leaving ${baht(s.freeCash!)} a month` : "- No income recorded yet",
+        s.avgIncome !== null ? `- ${s.incomeSource === "salary" ? "Monthly salary (set by the user)" : "Average monthly income"}: ${baht(s.avgIncome)} → fixed costs are ${s.percentOfIncome}%, leaving ${baht(s.freeCash!)} a month` : "- No income recorded yet",
       ].join("\n")
 }

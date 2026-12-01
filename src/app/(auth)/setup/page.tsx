@@ -9,6 +9,7 @@ import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { LanguageToggle } from "@/components/layouts/LanguageToggle"
 import { PaydaySetting } from "@/components/settings/PaydaySetting"
+import { SalarySetting } from "@/components/settings/SalarySetting"
 import { AccountFields, draftPayload, emptyDraft, type AccountDraft } from "@/components/accounts/AccountFields"
 import { completeOnboarding, getSetupState, setupAccounts } from "@/features/accounts/actions"
 import { useLanguage } from "@/contexts/LanguageContext"
@@ -84,7 +85,7 @@ export default function SetupPage() {
                 <h1 className="mt-1 text-2xl font-bold text-foreground">{t("setup.payday.title")}</h1>
                 <p className="mt-1 text-sm text-muted-foreground">{t("setup.payday.desc")}</p>
               </div>
-              <div className="rounded-xl border border-border/60 p-4"><PaydaySetting /></div>
+              <div className="space-y-4 rounded-xl border border-border/60 p-4"><PaydaySetting /><SalarySetting /></div>
               <Button className="h-11 w-full" onClick={() => setStep(1)}>{t("setup.next")}</Button>
             </>
           )}

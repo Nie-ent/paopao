@@ -27,7 +27,7 @@ export function FixedCostSummaryCard({ summary }: { summary: FixedCostSummary })
           {pct !== null && (
             <div className="text-right">
               <p className={`text-2xl font-bold ${tone}`}>{pct}%</p>
-              <p className="text-xs text-muted-foreground">{t("fixed.of_income", { income: baht(summary.avgIncome!) })}</p>
+              <p className="text-xs text-muted-foreground">{t(summary.incomeSource === "salary" ? "fixed.of_salary" : "fixed.of_income", { income: baht(summary.avgIncome!) })}</p>
             </div>
           )}
         </div>

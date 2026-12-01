@@ -7,6 +7,7 @@ import { bangkokDate, bangkokDayKey, bangkokParts } from "@/lib/dates"
 import { currentCycle, cycleFor, dailyAllowance, daysLeft, previousCycle, upcomingBills } from "@/lib/pay-cycle"
 import { roundMoney } from '@/lib/money'
 import { loadAccounts } from "@/lib/accounts-db"
+import { expectedIncome, monthlySalaryOf, salaryReceived, salaryWindow, shareOfSalary, showRecordSalary, SALARY_CATEGORY } from "@/lib/salary"
 
 const BKK = "Asia/Bangkok"
 
@@ -135,7 +136,25 @@ export async function getDashboardData(timeframe: 'ALL' | 'YTD' | 'MONTH' | 'WEE
   // Money left from before this cycle, so a cycle doesn't start at zero (and look like a loss until payday)
   let carryOver: number | null = null
   // What can be spent per day until the next payday, after fixed costs still to come
-  let allowance: (ReturnType<typeof dailyAllowance> & { daysLeft: number; upcoming: number; onHand: number }) | null = null
+  let allowance: (ReturnType<typeof dailyAllowance> & { daysLeft: number; upcoming: number; onHand: number; expected: number }) | null = null
+  // Monthly salary (src/lib/salary.ts): expected income until this cycle's salary is recorded
+  let salary: { monthly: number; received: boolean; receivedAmount: number; expected: number; share: number | null; showRecord: boolean } | null = null
+  const monthly = monthlySalaryOf(prismaUser)
+  if (timeframe === 'MONTH' && monthly) {
+    // Salary paid a few days early (weekend, holiday) is dated just before the cycle: fetch that too
+    const salaryRows = await prisma.transaction.findMany({
+      where: { userId: prismaUser.id, type: 'INCOME', category: { name: SALARY_CATEGORY, userId: null }, date: salaryWindow(cycle) },
+      select: { type: true, amount: true, date: true },
+    })
+    const got = salaryReceived(salaryRows.map(r => ({ ...r, category: SALARY_CATEGORY })), cycle)
+    salary = {
+      monthly, received: got.received, receivedAmount: got.amount,
+      // Only the current cycle can still expect it; a past cycle's missing salary is just missing
+      expected: isCurrent ? expectedIncome(monthly, got.received) : 0,
+      share: shareOfSalary(totalExpense, got.amount, monthly),
+      showRecord: showRecordSalary({ monthlySalary: monthly, received: got.received, dismissedCycle: prismaUser.salaryCardDismissedCycle, cycle, isCurrent }),
+    }
+  }
   if (timeframe === 'MONTH') {
     const prev = previousCycle(payday, cycle)
     const [prevSums, beforeSums] = await Promise.all([
@@ -149,7 +168,8 @@ export async function getDashboardData(timeframe: 'ALL' | 'YTD' | 'MONTH' | 'WEE
     carryOver = Math.max(0, roundMoney(before.totalIncome - before.totalExpense))
 
     // Without income or money carried over there is nothing to spread over the days
-    if (isCurrent && (totalIncome > 0 || carryOver > 0)) {
+    const expected = salary?.expected ?? 0
+    if (isCurrent && (totalIncome > 0 || carryOver > 0 || expected > 0)) {
       const bills = await prisma.recurringBill.findMany({ where: { userId: prismaUser.id, active: true } })
       const paid = await prisma.transaction.findMany({
         where: { userId: prismaUser.id, reference: { startsWith: 'BILL-' }, date: { gte: cycle.gte } },
@@ -160,7 +180,8 @@ export async function getDashboardData(timeframe: 'ALL' | 'YTD' | 'MONTH' | 'WEE
       const upcoming = upcomingBills(bills, cycle, paidKeys, now)
       const onHand = roundMoney(carryOver + totalIncome - totalExpense)
       const days = daysLeft(cycle, now)
-      allowance = { ...dailyAllowance(onHand, upcoming, days), daysLeft: days, upcoming, onHand }
+      // The salary not recorded yet counts as money that will be there (labelled as expected)
+      allowance = { ...dailyAllowance(roundMoney(onHand + expected), upcoming, days), daysLeft: days, upcoming, onHand, expected }
     }
   }
 
@@ -174,6 +195,7 @@ export async function getDashboardData(timeframe: 'ALL' | 'YTD' | 'MONTH' | 'WEE
     previous,
     carryOver,
     allowance,
+    salary,
     /** The cycle shown: its name (1-based month) and first/last day, and the payday behind it */
     period: { year: cycle.year, month: cycle.month + 1, start: bangkokDayKey(cycle.gte), end: bangkokDayKey(new Date(cycle.lt.getTime() - 1)), payday, isCurrent },
     chartData: chartDataValues,

@@ -29,10 +29,15 @@ function Change({ now, before, upIsGood, t }: { now: number; before: number | nu
   )
 }
 
-export type Allowance = { perDay: number | null; shortfall: number; daysLeft: number; upcoming: number }
+/** `expected`: salary not recorded yet, already counted in perDay / shortfall (src/lib/salary.ts) */
+export type Allowance = { perDay: number | null; shortfall: number; daysLeft: number; upcoming: number; expected?: number }
 
-export function BalanceCard({ label, sublabel, balance, carryOver, income, expense, previous, allowance, accountsTotal, period, t }: {
+export function BalanceCard({ label, sublabel, balance, carryOver, income, expense, previous, allowance, accountsTotal, expectedSalary, salaryShare, period, t }: {
   label: string; sublabel?: string; balance: number; carryOver?: number | null; income: number; expense: number
+  /** This cycle's salary not recorded yet (src/lib/salary.ts): shown as expected, never as income */
+  expectedSalary?: number | null
+  /** Spending as a % of salary this cycle, or null without a salary set */
+  salaryShare?: number | null
   /** Money in all accounts now (src/lib/accounts.ts); null until accounts are set up */
   accountsTotal?: number | null
   previous: { totalIncome: number; totalExpense: number } | null
@@ -57,6 +62,9 @@ export function BalanceCard({ label, sublabel, balance, carryOver, income, expen
           {carryOver != null && carryOver !== 0 && (
             <p className="text-xs text-white/75" data-tour="carry">{t("dash.carry_over", { amount: baht(carryOver) })}</p>
           )}
+          {expectedSalary != null && expectedSalary > 0 && (
+            <p className="text-xs text-white/75">{t("salary.dash_expected", { amount: baht(expectedSalary), total: baht(Math.round((balance + expectedSalary) * 100) / 100) })}</p>
+          )}
           {accountsTotal != null && (
             <Link href="/accounts" className="mt-2 inline-flex max-w-full items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-xs text-white hover:bg-white/25">
               <Landmark className="h-3.5 w-3.5 shrink-0" />
@@ -78,6 +86,7 @@ export function BalanceCard({ label, sublabel, balance, carryOver, income, expen
           <p className="flex items-center gap-1 text-xs text-white/80"><ArrowDownRight className="h-3.5 w-3.5" /> {t("common.expense")}</p>
           <p className="text-lg font-semibold tabular-nums max-[359px]:text-base">{baht(expense)}</p>
           <Change now={expense} before={previous?.totalExpense} upIsGood={false} t={t} />
+          {salaryShare != null && <p className="text-[11px] text-white/70">{t("salary.dash_share", { pct: salaryShare })}</p>}
         </div>
       </div>
       {allowance && (
@@ -88,6 +97,7 @@ export function BalanceCard({ label, sublabel, balance, carryOver, income, expen
             <p><span className="font-semibold">{t("dash.allowance.per_day", { amount: baht(allowance.perDay) })}</span> <span className="opacity-80">{t("dash.allowance.days", { n: allowance.daysLeft })}</span></p>
           ) : null}
           {allowance.upcoming > 0 && <p className="text-xs opacity-75">{t("dash.allowance.after_bills", { amount: baht(allowance.upcoming) })}</p>}
+          {!!allowance.expected && allowance.expected > 0 && <p className="text-xs opacity-75">{t("salary.dash_allowance_incl", { amount: baht(allowance.expected) })}</p>}
         </div>
       )}
       <nav data-tour="actions" className="relative mt-4 grid grid-cols-5 gap-1" aria-label="quick actions">

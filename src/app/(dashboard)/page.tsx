@@ -8,6 +8,7 @@ import { toast } from "sonner"
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
 import { Select } from "@/components/ui/select"
+import { SalaryRecordCard } from "@/components/dashboard/SalaryRecordCard"
 import { BalanceCard, CashflowMini, CategoryMini, DetailDialog, InsightCard, Tile, type Detail, type Slice } from "@/components/dashboard/Overview"
 import { getDashboardData } from "@/features/dashboard/actions"
 import { getPaydaySetting, setPayday } from "@/features/settings/actions"
@@ -95,6 +96,12 @@ export default function DashboardOverview() {
   const dismissBalancesPrompt = () => {
     setBalancesPromptHidden(true)
     completeOnboarding().then(() => invalidateAll()).catch(() => {})
+  }
+
+  // After recording or dismissing the salary card: everything cached may have changed
+  const refreshAfterSalary = () => {
+    invalidateAll()
+    loadCached(cacheKeys.dashboard(timeframe, selectedMonth, selectedYear, locale), () => getDashboardData(timeframe, selectedMonth || undefined, selectedYear || undefined, locale), { force: true }).then(setDbData)
   }
 
   const analyse = async () => {
@@ -185,10 +192,17 @@ export default function DashboardOverview() {
             income={stats.totalIncome} expense={stats.totalExpense}
             previous={timeframe === "MONTH" ? dbData.previous : null}
             allowance={timeframe === "MONTH" ? dbData.allowance : null}
-            accountsTotal={dbData.accounts?.setUp ? dbData.accounts.total : null} period={period} t={t} />
+            accountsTotal={dbData.accounts?.setUp ? dbData.accounts.total : null}
+            expectedSalary={timeframe === "MONTH" ? dbData.salary?.expected ?? null : null}
+            salaryShare={timeframe === "MONTH" ? dbData.salary?.share ?? null : null}
+            period={period} t={t} />
         </div>
         <InsightCard state={insight} analysing={analysing} onAnalyse={analyse} locale={locale} t={t} />
       </div>
+
+      {timeframe === "MONTH" && dbData.salary?.showRecord && (
+        <SalaryRecordCard key={`${shown.year}-${shown.month}`} amount={dbData.salary.monthly} onDone={refreshAfterSalary} />
+      )}
 
       {dbData.accounts && !dbData.accounts.setUp && !dbData.accounts.onboarded && !balancesPromptHidden && (
         <div className="flex flex-col gap-3 rounded-2xl border border-primary/30 bg-primary/5 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
