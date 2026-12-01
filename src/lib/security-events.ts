@@ -4,7 +4,7 @@
  * not every sign-in, so the log stays readable and holds as little personal data as possible.
  */
 export type Severity = "info" | "warning" | "critical"
-export type SecurityCategory = "admin" | "auth" | "api"
+export type SecurityCategory = "admin" | "auth" | "api" | "data"
 
 type EventDef = {
   severity: Severity
@@ -30,12 +30,13 @@ export const SECURITY_EVENTS = {
   login_state_mismatch: { severity: "warning", category: "auth", label: "state ของการล็อกอินไม่ตรง", hint: "ค่า state จาก LINE ไม่ตรงกับที่ออกให้เบราว์เซอร์นี้ อาจเป็น CSRF หรือแค่หน้าล็อกอินหมดอายุ", throttle: true },
   webhook_bad_signature: { severity: "critical", category: "api", label: "LINE webhook ลายเซ็นไม่ถูกต้อง", hint: "มีคำขอเข้า /api/line โดยไม่มีลายเซ็นของ LINE ถูกปฏิเสธแล้ว ถ้าเกิดต่อเนื่อง อาจมีคนยิงปลอมเข้ามา", throttle: true },
   cron_unauthorized: { severity: "warning", category: "api", label: "เรียก cron โดยไม่มีสิทธิ์", hint: "มีคำขอเข้า /api/cron โดยไม่มี CRON_SECRET ที่ถูกต้อง ถูกปฏิเสธแล้ว", throttle: true },
+  user_data_reset: { severity: "warning", category: "data", label: "ผู้ใช้ล้างข้อมูล", hint: "ผู้ใช้ล้างข้อมูลในหน้าตั้งค่า (พิมพ์ยืนยันแล้ว) รายละเอียดบอกว่าลบอะไรไปเท่าไร ถ้าเจ้าของบัญชีบอกว่าไม่ได้ทำ อาจมีคนเข้าบัญชีเขาได้" },
 } satisfies Record<string, EventDef>
 
 export type SecurityEventType = keyof typeof SECURITY_EVENTS
 
 export const SEVERITY_LABEL: Record<Severity, string> = { info: "ปกติ", warning: "น่าสงสัย", critical: "อันตราย" }
-export const CATEGORY_LABEL: Record<SecurityCategory, string> = { admin: "แอดมิน", auth: "การล็อกอิน", api: "API" }
+export const CATEGORY_LABEL: Record<SecurityCategory, string> = { admin: "แอดมิน", auth: "การล็อกอิน", api: "API", data: "ข้อมูลผู้ใช้" }
 
 /** One row per IP per type within this window for throttled events */
 export const THROTTLE_MS = 10 * 60 * 1000
