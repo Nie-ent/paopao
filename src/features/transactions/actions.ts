@@ -240,16 +240,22 @@ const statementRowsSchema = z.array(z.object({
 })).min(1).max(1000)
 
 /**
- * Saves the statement rows the user kept in the preview. Rows whose bank reference is already
- * recorded are skipped. Every row of one import shares an `importBatchId`, so the import can be
- * undone as a whole (src/features/data-reset/actions.ts).
+ * Saves the statement rows the user kept in the preview into the account picked (empty = the
+ * default account, stored as no account like other default-account rows). Rows whose bank
+ * reference is already recorded are skipped. Every row of one import shares an `importBatchId`,
+ * so the import can be undone as a whole (src/features/data-reset/actions.ts).
  */
-export async function importStatementRows(input: unknown) {
+export async function importStatementRows(input: unknown, account?: unknown) {
   const user = await getCurrentUser()
   if (!user) return { success: false as const, error: 'Unauthorized' }
 
   const parsed = statementRowsSchema.safeParse(input)
   if (!parsed.success) return { success: false as const, error: 'Invalid rows' }
+  if (account != null && typeof account !== 'string') return { success: false as const, error: 'Invalid account' }
+  // Only one of the user's own live accounts; the default account is written as null
+  const defaultAccountId = account ? await ensureDefaultAccount(user) : null
+  const accountId = account && account !== defaultAccountId ? await resolveAccountId(user, account) : null
+  if (accountId === undefined) return { success: false as const, error: 'Account not found' }
 
   const categories = await prisma.category.findMany({ where: { OR: [{ userId: null }, { userId: user.id }] } })
   const categoryId = (name: string, type: 'INCOME' | 'EXPENSE') =>
@@ -266,6 +272,7 @@ export async function importStatementRows(input: unknown) {
       date: statementRowTimestamp(row),
       reference: normalizeReference(row.reference),
       importBatchId,
+      accountId,
     })),
     skipDuplicates: true, // unique (userId, reference)
   })

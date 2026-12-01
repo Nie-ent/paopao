@@ -475,7 +475,8 @@ export default function TransactionsPage() {
         </CardContent>
       </Card>
 
-      <StatementImportDialog open={importOpen} onOpenChange={setImportOpen} onImported={() => { invalidateAll(); fetchInitialData(true) }} />
+      <StatementImportDialog open={importOpen} onOpenChange={setImportOpen} onImported={() => { invalidateAll(); fetchInitialData(true) }}
+        accounts={liveAccounts.map(a => ({ id: a.id, name: a.name }))} defaultAccountId={defaultAccountId} />
 
       {/* CRUD Sheet */}
       <Sheet open={isSheetOpen} onOpenChange={setIsSheetOpen}>

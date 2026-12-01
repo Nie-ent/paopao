@@ -115,7 +115,15 @@ const smallButton = (action: Action): messagingApi.FlexButton =>
   ({ type: "button", style: "link", color: COLORS.primary, height: "sm", action, flex: 1 })
 
 
-export type RecordedItem = { type: "INCOME" | "EXPENSE"; amount: number; category: string; categoryColor?: string | null; note?: string | null }
+export type RecordedItem = { type: "INCOME" | "EXPENSE"; amount: number; category: string; categoryColor?: string | null; note?: string | null; account?: string | null }
+/** A one-tap button that sets an account's balance to what the bank alert said ("ปรับยอด <account> เป็น ฿X") */
+export type ReconcileOffer = { accountName: string; balance: number; data: string }
+
+/** Label of the one-tap reconcile button, short enough for a Flex button */
+export const reconcileLabel = (o: Pick<ReconcileOffer, "accountName" | "balance">) => `ปรับยอด ${clip(o.accountName, 14)} เป็น ${baht(o.balance)}`
+
+/** Small muted line naming the account an entry went to */
+const accountLine = (name: string) => text(`บัญชี: ${name}`, { size: "xxs", color: COLORS.muted })
 export type Duplicate = { date: Date; amount: number }
 
 /** Monthly spending as a share of income, shown on the recorded card from 50% up. */
@@ -130,9 +138,11 @@ export function budgetTone(ratioPercent: number) {
  * Reply after recording one or more transactions (typed, slip photo or a bill answer). With
  * `savedIds` (one per item, at most EDITABLE_ITEMS) each item gets "change amount / category /
  * income ↔ expense" buttons and the card an "undo" button, acting on those saved transactions.
+ * Items with `account` show where they went; `canChangeAccount` adds "เปลี่ยนบัญชี" (saved cards
+ * only), and `reconcile` the bank alert's one-tap "ปรับยอด".
  */
-export function recordedCard(opts: { items: RecordedItem[]; dashboardUrl: string; now?: Date; budgetRatio?: number | null; duplicates?: Duplicate[]; notices?: string[]; savedIds?: string[] }): FlexMessage {
-  const { items, dashboardUrl, now = new Date(), budgetRatio, duplicates = [], notices = [] } = opts
+export function recordedCard(opts: { items: RecordedItem[]; dashboardUrl: string; now?: Date; budgetRatio?: number | null; duplicates?: Duplicate[]; notices?: string[]; savedIds?: string[]; canChangeAccount?: boolean; reconcile?: ReconcileOffer | null }): FlexMessage {
+  const { items, dashboardUrl, now = new Date(), budgetRatio, duplicates = [], notices = [], reconcile } = opts
   const ids = opts.savedIds && opts.savedIds.length === items.length && items.length > 0 && items.length <= EDITABLE_ITEMS ? opts.savedIds : null
   const shown = items.slice(0, FLEX_LIMITS.rows)
   const rows: FlexComponent[] = []
@@ -144,6 +154,7 @@ export function recordedCard(opts: { items: RecordedItem[]; dashboardUrl: string
       box("vertical", [
         text(categoryLabel(item.category), { weight: "bold" }),
         ...(item.note ? [text(item.note, { size: "xs", color: COLORS.muted })] : []),
+        ...(item.account ? [accountLine(item.account)] : []),
       ], { flex: 1 }),
       text(`${sign}${baht(item.amount)}`, { weight: "bold", align: "end", flex: 0, wrap: false, color: item.type === "INCOME" ? COLORS.income : COLORS.expense }),
     ], { spacing: "md" }))
@@ -181,11 +192,55 @@ export function recordedCard(opts: { items: RecordedItem[]; dashboardUrl: string
     body: box("vertical", rows, { spacing: "md", paddingAll: "16px" }),
     footer: ids
       ? box("vertical", [
+          ...(reconcile ? [actionButton(postback(reconcileLabel(reconcile), reconcile.data, "ปรับยอดตามธนาคาร"), true)] : []),
+          ...(opts.canChangeAccount ? [smallButton(postback("เปลี่ยนบัญชี", encodeSavedAction({ action: "pickAccount", ids }), "เปลี่ยนบัญชี"))] : []),
           smallButton(postback(items.length > 1 ? `ยกเลิกทั้ง ${items.length} รายการ` : "ยกเลิกรายการนี้", encodeSavedAction({ action: "undo", ids }), "ยกเลิก")),
           uriButton("ดูแดชบอร์ด", dashboardUrl, false),
           text("บันทึกผิด? แก้หรือยกเลิกได้ภายใน 24 ชม.", { size: "xxs", color: COLORS.muted, align: "center" }),
         ], { paddingTop: "0px" })
-      : box("vertical", [uriButton("ดูแดชบอร์ด", dashboardUrl, false)], { paddingTop: "0px" }),
+      : box("vertical", [
+          ...(reconcile ? [actionButton(postback(reconcileLabel(reconcile), reconcile.data, "ปรับยอดตามธนาคาร"), true)] : []),
+          uriButton("ดูแดชบอร์ด", dashboardUrl, false),
+        ], { paddingTop: "0px", spacing: "sm" }),
+  }))
+}
+
+/** Quick-reply buttons listing the user's accounts (LINE shows at most 13), to move a saved entry */
+export function accountPickerMessage(ids: string[], accounts: { id: string; name: string }[], currentId: string | null): messagingApi.TextMessage {
+  const current = accounts.find(a => a.id === currentId)
+  return {
+    type: "text",
+    text: `ย้ายไปบัญชีไหนครับ?${current ? ` (ตอนนี้: ${current.name})` : ""}`,
+    quickReply: {
+      items: accounts.slice(0, 13).map(a => ({
+        type: "action" as const,
+        action: postback(clip(`${a.id === currentId ? "✓ " : ""}${a.name}`, FLEX_LIMITS.quickReplyLabel), encodeSavedAction({ action: "setAccount", ids, accountId: a.id }), a.name),
+      })),
+    },
+  }
+}
+
+/** A forwarded bank alert that was already recorded: nothing new saved, maybe a balance to fix */
+export function alertDuplicateCard(opts: { type: "INCOME" | "EXPENSE"; amount: number; recordedAt: Date; accountName?: string | null; movedTo?: string | null; reconcile?: ReconcileOffer | null; dashboardUrl: string }): FlexMessage {
+  const { type, amount, recordedAt, accountName, movedTo, reconcile, dashboardUrl } = opts
+  const sign = type === "INCOME" ? "+" : "−"
+  const rows: FlexComponent[] = [
+    text("รายการนี้บันทึกไว้แล้ว จึงไม่บันทึกซ้ำครับ", { color: COLORS.muted, size: "xs" }),
+    box("horizontal", [
+      text(`บันทึกเมื่อ ${bkkDate(recordedAt)}`, { color: COLORS.muted }),
+      text(`${sign}${baht(amount)}`, { weight: "bold", align: "end", color: type === "INCOME" ? COLORS.income : COLORS.expense }),
+    ]),
+    ...(accountName ? [accountLine(accountName)] : []),
+    ...(movedTo ? [callout(`ย้ายรายการนี้ไปบัญชี ${movedTo} ตามแจ้งเตือนแล้ว`, "info")] : []),
+    ...(reconcile ? [callout(`ธนาคารแจ้งยอดคงเหลือ ${baht(reconcile.balance)} แต่ในเป๋าเป๋ายังไม่ตรง`, "warn")] : []),
+  ]
+  return flex(`รายการนี้บันทึกไว้แล้ว ${sign}${baht(amount)}`, bubble({
+    header: header("บันทึกไว้แล้ว"),
+    body: box("vertical", rows, { spacing: "md", paddingAll: "16px" }),
+    footer: box("vertical", [
+      ...(reconcile ? [actionButton(postback(reconcileLabel(reconcile), reconcile.data, "ปรับยอดตามธนาคาร"), true)] : []),
+      uriButton("ดูแดชบอร์ด", dashboardUrl, false),
+    ], { paddingTop: "0px", spacing: "sm" }),
   }))
 }
 
@@ -195,7 +250,7 @@ export function recordedCard(opts: { items: RecordedItem[]; dashboardUrl: string
  * What the bot read, before anything is saved: each item with "change amount", "change category"
  * and "income ↔ expense", then confirm or cancel. Only confirm writes to the database.
  */
-export function confirmCard(opts: { draftId: string; items: (DraftItem & { categoryColor?: string | null })[]; notices?: string[] }): FlexMessage {
+export function confirmCard(opts: { draftId: string; items: (DraftItem & { categoryColor?: string | null; accountName?: string | null })[]; notices?: string[] }): FlexMessage {
   const { draftId, items, notices = [] } = opts
   const editable = items.length <= EDITABLE_ITEMS
   const shown = items.slice(0, FLEX_LIMITS.rows)
@@ -208,6 +263,7 @@ export function confirmCard(opts: { draftId: string; items: (DraftItem & { categ
       box("vertical", [
         text(categoryLabel(item.category), { weight: "bold" }),
         text(`${income ? "รายรับ" : "รายจ่าย"}${item.note ? ` · ${item.note}` : ""}`, { size: "xs", color: COLORS.muted }),
+        ...(item.accountName ? [accountLine(item.accountName)] : []),
       ], { flex: 1 }),
       text(`${income ? "+" : "−"}${baht(item.amount)}`, { weight: "bold", size: "md", align: "end", flex: 0, wrap: false, color: income ? COLORS.income : COLORS.expense }),
     ], { spacing: "md", margin: index > 0 ? "md" : "none" }))
