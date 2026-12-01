@@ -3,7 +3,7 @@
 Written 1 December 2026. Source: product feedback from the owner (see "Problems"). Each workstream
 below is one branch and one pull request. Wave 1 runs in parallel; wave 2 starts once wave 1 is merged.
 
-## Status (8 December 2026)
+## Status (1 December 2026)
 
 | Workstream | PR | State |
 |---|---|---|
