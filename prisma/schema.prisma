@@ -111,6 +111,11 @@ model User {
   /// the next typed number replaces, until amountEditUntil
   amountEditTarget String?
   amountEditUntil  DateTime?
+  /// Take-home pay per month (src/lib/salary.ts): counted as expected income on the dashboard until
+  /// this cycle's salary is recorded. Never recorded automatically. Null = not set
+  monthlySalary    Decimal?         @db.Decimal(12, 2)
+  /// Key ("2026-12") of the pay cycle whose "record this cycle's salary" card was dismissed
+  salaryCardDismissedCycle String?
 
   createdAt        DateTime         @default(now())
   updatedAt        DateTime         @default(now()) @updatedAt

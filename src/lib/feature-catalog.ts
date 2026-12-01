@@ -30,6 +30,7 @@ export const FEATURES = {
   web_account: { label: "เพิ่ม/ตั้งบัญชีเงิน", group: "เว็บ" },
   web_transfer: { label: "โอนระหว่างบัญชี", group: "เว็บ" },
   web_reconcile: { label: "ปรับยอดให้ตรงธนาคาร", group: "เว็บ" },
+  web_salary_record: { label: "บันทึกเงินเดือนจากหน้าแรก", group: "เว็บ" },
   // LINE groups
   group_join: { label: "เชิญบอทเข้ากลุ่ม", group: "กลุ่ม" },
   group_receipt: { label: "แยกบิลจากใบเสร็จ", group: "กลุ่ม" },

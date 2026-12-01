@@ -16,6 +16,7 @@ import { effectivePlan } from "@/lib/subscription"
 import { loadFixedCosts } from "@/lib/finance-context"
 import { fixedCostContext } from "@/lib/fixed-costs"
 import { roundMoney } from "@/lib/money"
+import { expectedIncome, monthlySalaryOf, salaryReceived, shareOfSalary } from "@/lib/salary"
 import { trackFeature } from "@/lib/feature-events"
 import { consumeDailyUsage, refundUsage } from "@/lib/usage"
 import { INSIGHT_REDOS_PER_DAY } from "@/features/ai/insight-limits"
@@ -62,7 +63,7 @@ export async function analyzeMonth(language: string, fresh = false): Promise<Mon
   const usageId = saved ? await consumeDailyUsage(user.id, "insight_redo", INSIGHT_REDOS_PER_DAY) : null
   if (saved && !usageId) return { status: "error", period: key, reason: "LIMIT" }
 
-  const prompt = await buildPrompt(user.id, user.payday, cycle, l)
+  const prompt = await buildPrompt(user.id, user.payday, cycle, l, monthlySalaryOf(user))
   if (!prompt) {
     if (usageId) await refundUsage(usageId)
     return { status: "error", period: key, reason: "NO_DATA" }
@@ -101,7 +102,7 @@ const SCHEMA: Schema = {
 }
 
 /** The month's numbers as an AI prompt, or null when nothing was recorded this month. */
-async function buildPrompt(userId: string, payday: number | null, cycle: Cycle, l: Lang) {
+async function buildPrompt(userId: string, payday: number | null, cycle: Cycle, l: Lang, monthlySalary: number | null) {
   const range = { gte: cycle.gte, lt: cycle.lt }
   const prevCycle = previousCycle(payday, cycle)
   const prev = { gte: prevCycle.gte, lt: prevCycle.lt }
@@ -133,6 +134,13 @@ async function buildPrompt(userId: string, payday: number | null, cycle: Cycle, 
   const today = Math.min(cycleDays, cycleDays - daysLeft(cycle) + 1)
   const daysInMonth = cycleDays
   const fixedLines = fixedCostContext(fixed.summary, l)
+  // Monthly salary (src/lib/salary.ts): received this cycle or still expected, and spending's share of it
+  const got = salaryReceived(transactions.map(t => ({ type: t.type, amount: t.amount, date: t.date, category: t.category?.name })), cycle)
+  const expected = expectedIncome(monthlySalary, got.received)
+  const share = shareOfSalary(expense, got.amount, monthlySalary)
+  const salaryLine = !monthlySalary ? "" : l === "th"
+    ? `\n- เงินเดือน (ที่ผู้ใช้ตั้งไว้): ฿${monthlySalary.toLocaleString()} ${got.received ? `บันทึกรอบนี้แล้ว ฿${got.amount.toLocaleString()}` : `ยังไม่ได้บันทึกรอบนี้ (คาดว่าจะได้ ฿${expected.toLocaleString()} ยังไม่รวมในรายรับ)`}${share !== null ? `, ใช้ไป ${share}% ของเงินเดือน` : ""}`
+    : `\n- Monthly salary (set by the user): ฿${monthlySalary.toLocaleString()}, ${got.received ? `recorded this cycle ฿${got.amount.toLocaleString()}` : `not recorded this cycle yet (expected ฿${expected.toLocaleString()}, not included in income)`}${share !== null ? `; spending is ${share}% of salary` : ""}`
 
   const cycleNote = payday
     ? (l === "th" ? `\n- "เดือน" นี้คือรอบเงินเดือน (เงินเดือนเข้าทุกวันที่ ${payday}) ไม่ใช่เดือนปฏิทิน` : `\n- This "month" is a pay cycle (salary arrives on day ${payday} each month), not a calendar month`)
@@ -141,7 +149,7 @@ async function buildPrompt(userId: string, payday: number | null, cycle: Cycle, 
 - ${l === "th" ? "วันที่" : "Day"} ${today}/${daysInMonth}${cycleNote}
 - ${l === "th" ? "รายรับ" : "Income"}: ฿${income.toLocaleString()} (${l === "th" ? "เดือนก่อน" : "last month"} ฿${prevIncome.toLocaleString()})
 - ${l === "th" ? "รายจ่าย" : "Spending"}: ฿${expense.toLocaleString()} (${l === "th" ? "เดือนก่อน" : "last month"} ฿${prevExpense.toLocaleString()})
-- ${l === "th" ? "คงเหลือ" : "Left over"}: ฿${roundMoney(income - expense).toLocaleString()}
+- ${l === "th" ? "คงเหลือ" : "Left over"}: ฿${roundMoney(income - expense).toLocaleString()}${salaryLine}
 
 # ${l === "th" ? "ค่าใช้จ่ายคงที่" : "Fixed costs"}
 ${fixedLines}

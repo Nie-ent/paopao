@@ -11,6 +11,7 @@ import { CategorySettingsCard } from "@/components/settings/CategorySettingsCard
 import { BriefFrequencySetting } from "@/components/settings/BriefFrequencySetting"
 import { ConfirmBeforeSaveSetting } from "@/components/settings/ConfirmBeforeSaveSetting"
 import { PaydaySetting } from "@/components/settings/PaydaySetting"
+import { SalarySetting } from "@/components/settings/SalarySetting"
 import { DataSettings } from "@/components/settings/DataSettings"
 import { LanguageToggle } from "@/components/layouts/LanguageToggle"
 import { useTour } from "@/components/tour/TourProvider"
@@ -97,6 +98,7 @@ export default function SettingsPage() {
 
       <Group title={t("settings2.group_money")}>
         <PaydaySetting />
+        <SalarySetting />
         <Row icon={Landmark} title={t("nav.accounts")} desc={t("accounts.subtitle")} href="/accounts" />
         <Row icon={Palette} title={t("settings2.categories")} desc={t("settings2.categories_desc")} onClick={() => setCategoriesOpen(true)} />
       </Group>
