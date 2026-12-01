@@ -6,6 +6,7 @@ import { getCurrentUser } from "@/lib/current-user"
 import { bangkokDate, bangkokDayKey, bangkokParts } from "@/lib/dates"
 import { currentCycle, cycleFor, dailyAllowance, daysLeft, previousCycle, upcomingBills } from "@/lib/pay-cycle"
 import { roundMoney } from '@/lib/money'
+import { loadAccounts } from "@/lib/accounts-db"
 
 const BKK = "Asia/Bangkok"
 
@@ -40,7 +41,8 @@ export async function getDashboardData(timeframe: 'ALL' | 'YTD' | 'MONTH' | 'WEE
     include: { category: true }
   })
   
-  const chartDataMap: Record<string, { name: string, income: number, expense: number }> = {}
+  // _sortKey orders the ALL view's months and is dropped before returning
+  const chartDataMap: Record<string, { name: string, income: number, expense: number, _sortKey?: string }> = {}
 
   if (timeframe === 'YTD') {
     for (let i = 0; i <= today.month; i++) {
@@ -86,7 +88,7 @@ export async function getDashboardData(timeframe: 'ALL' | 'YTD' | 'MONTH' | 'WEE
       const sortKey = `${year}-${String(monthIndex + 1).padStart(2, '0')}`;
       
       if (!chartDataMap[key]) {
-        chartDataMap[key] = { name: key, income: 0, expense: 0, _sortKey: sortKey } as any;
+        chartDataMap[key] = { name: key, income: 0, expense: 0, _sortKey: sortKey };
       }
       
       if (t.type === 'INCOME') chartDataMap[key].income += Number(t.amount);
@@ -120,11 +122,9 @@ export async function getDashboardData(timeframe: 'ALL' | 'YTD' | 'MONTH' | 'WEE
   const incomeByCategory = Object.entries(incomeCategoryMap).map(([name, data]) => ({ name, value: roundMoney(data.value), color: data.color })).sort((a,b) => b.value - a.value)
   const expenseByCategory = Object.entries(expenseCategoryMap).map(([name, data]) => ({ name, value: roundMoney(data.value), color: data.color })).sort((a,b) => b.value - a.value)
 
-  let chartDataValues: any[] = Object.values(chartDataMap).map(d => ({ ...d, income: roundMoney(d.income), expense: roundMoney(d.expense) }));
-  if (timeframe === 'ALL') {
-    chartDataValues.sort((a, b) => a._sortKey.localeCompare(b._sortKey));
-    chartDataValues = chartDataValues.map(({ _sortKey, ...rest }) => rest);
-  }
+  const points = Object.values(chartDataMap)
+  if (timeframe === 'ALL') points.sort((a, b) => (a._sortKey ?? '').localeCompare(b._sortKey ?? ''))
+  const chartDataValues = points.map(d => ({ name: d.name, income: roundMoney(d.income), expense: roundMoney(d.expense) }))
 
   const sumsOf = (rows: { type: string; _sum: { amount: number | null } }[]) => ({
     totalIncome: roundMoney(Number(rows.find(s => s.type === 'INCOME')?._sum.amount ?? 0)),
@@ -164,7 +164,13 @@ export async function getDashboardData(timeframe: 'ALL' | 'YTD' | 'MONTH' | 'WEE
     }
   }
 
+  // Money in all accounts now (whatever period is shown). Transfers and adjustments live outside
+  // Transaction, so nothing above (income, spending, carry-over, allowance) can count them.
+  const acc = await loadAccounts(prismaUser)
+
   return {
+    /** Shown once accounts are set up; before that the dashboard looks exactly as it did */
+    accounts: { total: acc.total, setUp: acc.setUp, onboarded: !!prismaUser.onboardedAt },
     previous,
     carryOver,
     allowance,

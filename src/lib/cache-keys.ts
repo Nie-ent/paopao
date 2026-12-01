@@ -13,6 +13,7 @@ export type TransactionQuery = {
   year?: number
   sortBy?: "DATE_DESC" | "DATE_ASC" | "CATEGORY"
   filterCategoryId?: string
+  accountId?: string
 }
 
 export const cacheKeys = {
@@ -27,12 +28,13 @@ export const cacheKeys = {
   fixedCosts: "fixedCosts",
   releases: "releases",
   referral: "referral",
+  accounts: "accounts",
   dashboard: (timeframe: Timeframe, month: number, year: number, locale: Locale) => `dashboard:${timeframe}:${year}-${month}:${locale}`,
   transactions: (q: TransactionQuery) =>
-    `transactions:${q.page}:${q.limit}:${q.type ?? "ALL"}:${q.year ?? ""}-${q.month ?? ""}:${q.sortBy ?? "DATE_DESC"}:${q.filterCategoryId ?? "ALL"}`,
+    `transactions:${q.page}:${q.limit}:${q.type ?? "ALL"}:${q.year ?? ""}-${q.month ?? ""}:${q.sortBy ?? "DATE_DESC"}:${q.filterCategoryId ?? "ALL"}:${q.accountId ?? "ALL"}`,
 }
 
 /** What the transactions page asks for when it opens: this month, newest first, no filters. */
 export function defaultTransactionQuery(month: number, year: number): TransactionQuery {
-  return { page: 1, limit: 15, type: "ALL", month, year, sortBy: "DATE_DESC", filterCategoryId: "ALL" }
+  return { page: 1, limit: 15, type: "ALL", month, year, sortBy: "DATE_DESC", filterCategoryId: "ALL", accountId: "ALL" }
 }

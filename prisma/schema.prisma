@@ -93,6 +93,17 @@ model User {
   referralCode     String?          @unique
   referralsMade    Referral[]       @relation("referrer")
   referredBy       Referral?        @relation("referee")
+  /// Bank accounts, cash, e-wallets and cards (src/lib/accounts.ts)
+  accounts           Account[]
+  accountTransfers   AccountTransfer[]
+  accountAdjustments AccountAdjustment[]
+  /// The account that transactions with no accountId belong to (LINE entries, statement imports…).
+  /// Created lazily as "บัญชีหลัก" the first time account data is read (src/lib/accounts-db.ts).
+  /// A plain id, not a relation, so User and Account don't reference each other.
+  defaultAccountId String?
+  /// When the first-run setup was finished or skipped, or the dashboard's "set real balances" prompt
+  /// was dismissed. Null = never; existing users are not sent through setup, they see the prompt.
+  onboardedAt      DateTime?
   /// LINE entries wait for a tap on "ยืนยันบันทึก" (the old flow). Off = saved at once, with
   /// edit / undo buttons on the reply (src/lib/pending-entry.ts, decideEntryFlow)
   confirmBeforeSave Boolean         @default(false)
@@ -137,6 +148,10 @@ model Transaction {
   reference String?
   /// SHA-256 of the slip image the transaction was read from
   slipHash  String?
+  /// The account the money came from or went to. Null = the user's default account
+  /// (User.defaultAccountId): LINE, statement imports and older rows write null.
+  accountId String?
+  account   Account?        @relation(fields: [accountId], references: [id], onDelete: SetNull)
   /// Rows saved by one statement import share this id, so that import can be undone as a whole
   importBatchId String?
 
@@ -147,6 +162,7 @@ model Transaction {
   @@unique([userId, slipHash])
   @@index([userId, date])
   @@index([userId, type])
+  @@index([accountId])
   @@index([userId, importBatchId])
 }
 
@@ -600,4 +616,88 @@ model GroupUsageEvent {
   createdAt  DateTime  @default(now())
 
   @@index([groupId, kind, createdAt])
+}
+
+enum AccountKind {
+  BANK
+  CASH
+  EWALLET
+  CREDIT_CARD
+}
+
+/// Where money is kept: a bank account, cash, an e-wallet or a credit card (src/lib/accounts.ts).
+/// Balance = openingBalance + income − expense + transfers in − transfers out + adjustments, counting
+/// only entries dated on or after openingDate. Balances are signed: a credit card's balance is
+/// negative while money is owed on it (the UI shows it as "owed").
+model Account {
+  id             String      @id @default(uuid())
+  userId         String
+  user           User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name           String
+  kind           AccountKind @default(BANK)
+  /// Bank short code (KBANK, SCB…) and last 4 digits of the account or card, for matching slips later
+  bankCode       String?
+  last4          String?
+  /// Signed balance on openingDate (negative = owed, for credit cards)
+  openingBalance Decimal     @default(0) @db.Decimal(12, 2)
+  /// Entries dated before this are not counted. Null = everything ever recorded counts (the lazily
+  /// created default account, so existing users' totals stay what they were)
+  openingDate    DateTime?
+  position       Int         @default(0)
+  archivedAt     DateTime?
+
+  transactions   Transaction[]
+  transfersOut   AccountTransfer[]   @relation("transferFrom")
+  transfersIn    AccountTransfer[]   @relation("transferTo")
+  adjustments    AccountAdjustment[]
+
+  createdAt      DateTime    @default(now())
+  updatedAt      DateTime    @default(now()) @updatedAt
+
+  @@index([userId])
+}
+
+/// Money moved between two of the user's accounts (withdrawing cash, paying a card, moving savings).
+/// Kept out of Transaction on purpose: it is neither income nor expense, so no income or spending
+/// report can count it by mistake.
+model AccountTransfer {
+  id            String   @id @default(uuid())
+  userId        String
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  fromAccountId String
+  fromAccount   Account  @relation("transferFrom", fields: [fromAccountId], references: [id], onDelete: Cascade)
+  toAccountId   String
+  toAccount     Account  @relation("transferTo", fields: [toAccountId], references: [id], onDelete: Cascade)
+  /// Positive
+  amount        Decimal  @db.Decimal(12, 2)
+  date          DateTime @default(now())
+  /// Encrypted (src/lib/field-crypto.ts)
+  note          String?
+
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @default(now()) @updatedAt
+
+  @@index([userId, date])
+  @@index([fromAccountId])
+  @@index([toAccountId])
+}
+
+/// A correction that makes an account's balance match the bank ("ปรับยอดให้ตรงกับธนาคาร"). Changes the
+/// balance only, never income or expense; kept out of Transaction for the same reason as transfers.
+model AccountAdjustment {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accountId String
+  account   Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  /// Signed: positive adds to the balance
+  amount    Decimal  @db.Decimal(12, 2)
+  date      DateTime @default(now())
+  /// Encrypted (src/lib/field-crypto.ts)
+  note      String?
+
+  createdAt DateTime @default(now())
+
+  @@index([userId, date])
+  @@index([accountId])
 }

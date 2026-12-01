@@ -11,6 +11,7 @@ import { statementRowTimestamp } from "@/lib/statement"
 import { normalizeReference } from "@/lib/slip"
 import { MAX_AMOUNT } from "@/lib/money"
 import { trackFeature } from "@/lib/feature-events"
+import { accountTransactionFilter, ensureDefaultAccount } from "@/lib/accounts-db"
 
 
 export async function getTransactions(options: { 
@@ -21,8 +22,10 @@ export async function getTransactions(options: {
   year?: number,
   sortBy?: 'DATE_DESC' | 'DATE_ASC' | 'CATEGORY',
   filterCategoryId?: string
+  /** One account's transactions (the default account includes those with no account) */
+  accountId?: string
 }) {
-  const { page, limit, type, month, year, sortBy, filterCategoryId } = options
+  const { page, limit, type, month, year, sortBy, filterCategoryId, accountId } = options
   
   const prismaUser = await getCurrentUser()
   if (!prismaUser) {
@@ -46,6 +49,10 @@ export async function getTransactions(options: {
 
   if (filterCategoryId && filterCategoryId !== 'ALL') {
     whereClause.category = { name: filterCategoryId }
+  }
+
+  if (accountId && accountId !== 'ALL') {
+    Object.assign(whereClause, accountTransactionFilter(accountId, prismaUser.defaultAccountId))
   }
 
   let orderByClause: Prisma.TransactionOrderByWithRelationInput = { date: 'desc' }
@@ -104,6 +111,8 @@ const transactionFormSchema = z.object({
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   notes: z.string().max(200).default(''),
   color: z.string().regex(/^#[0-9a-fA-F]{6}$/).default('#64748b'),
+  /** Empty = the default account */
+  accountId: z.string().max(64).default(''),
 })
 
 /** Reads and validates the add/edit transaction form. */
@@ -111,8 +120,21 @@ function parseTransactionForm(formData: FormData) {
   const field = (name: string) => formData.get(name)?.toString() || undefined
   return transactionFormSchema.safeParse({
     amount: field('amount'), type: field('type'), category: field('category'),
-    date: field('date'), notes: field('notes'), color: field('color'),
+    date: field('date'), notes: field('notes'), color: field('color'), accountId: field('accountId'),
   })
+}
+
+/**
+ * The account to save on a transaction: one of the user's live accounts, or null (the default
+ * account) when none was picked. Undefined when the id isn't theirs.
+ */
+async function resolveAccountId(user: { id: string; defaultAccountId: string | null }, accountId: string, keep?: string | null) {
+  if (!accountId) return null
+  // Editing without changing the account keeps it even if it was archived since
+  if (keep && accountId === keep) return keep
+  await ensureDefaultAccount(user)
+  const account = await prisma.account.findFirst({ where: { id: accountId, userId: user.id, archivedAt: null }, select: { id: true } })
+  return account ? account.id : undefined
 }
 
 /** The category with this name (built-in or the user's own), creating a custom one if needed. */
@@ -132,6 +154,8 @@ export async function createTransactionServer(formData: FormData) {
   const { amount, type, category, date, notes, color } = parsed.data
 
   try {
+    const accountId = await resolveAccountId(prismaUser, parsed.data.accountId)
+    if (accountId === undefined) return { success: false, error: 'Account not found' }
     const cat = await findOrCreateCategory(prismaUser.id, category, type, color)
     if (!cat) return { success: false, error: 'Too many categories' }
 
@@ -142,7 +166,8 @@ export async function createTransactionServer(formData: FormData) {
         type,
         categoryId: cat.id,
         amount,
-        note: notes
+        note: notes,
+        accountId,
       }
     })
     await trackFeature("web_entry", { source: "web", userId: prismaUser.id })
@@ -164,6 +189,9 @@ export async function updateTransactionServer(id: string, formData: FormData) {
   try {
     const existing = await prisma.transaction.findFirst({ where: { id, userId: prismaUser.id } })
     if (!existing) return { success: false, error: 'Transaction not found' }
+    // An empty pick on a row that had no account keeps it that way (the default account)
+    const accountId = await resolveAccountId(prismaUser, parsed.data.accountId, existing.accountId)
+    if (accountId === undefined) return { success: false, error: 'Account not found' }
 
     const cat = await findOrCreateCategory(prismaUser.id, category, type, color)
     if (!cat) return { success: false, error: 'Too many categories' }
@@ -175,7 +203,8 @@ export async function updateTransactionServer(id: string, formData: FormData) {
         type,
         categoryId: cat.id,
         amount,
-        note: notes
+        note: notes,
+        accountId,
       }
     })
     return { success: true }

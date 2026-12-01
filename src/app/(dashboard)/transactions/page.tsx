@@ -22,6 +22,8 @@ import { invalidateAll, load as loadCached, peek } from "@/lib/data-cache"
 import { toast } from "sonner"
 import { INCOME_CATEGORIES, EXPENSE_CATEGORIES, DEFAULT_CATEGORY_COLORS } from "@/lib/categories"
 import { StatementImportDialog } from "@/components/transactions/StatementImportDialog"
+import { TransferForm } from "@/components/accounts/TransferForm"
+import { getAccounts } from "@/features/accounts/actions"
 
 type TransactionType = 'ALL' | 'INCOME' | 'EXPENSE'
 
@@ -30,6 +32,8 @@ const toDateInput = (d: Date) => d.toLocaleDateString('en-CA')
 type SortBy = 'DATE_DESC' | 'DATE_ASC' | 'CATEGORY'
 
 type TransactionsResult = Awaited<ReturnType<typeof getTransactions>>
+type AccountsResult = Awaited<ReturnType<typeof getAccounts>>
+type Tx = TransactionsResult["data"][number]
 
 /** This month's first page from the cache (another visit or the app snapshot), if any */
 function cachedFirstPage() {
@@ -40,7 +44,7 @@ function cachedFirstPage() {
 export default function TransactionsPage() {
   const { t, tc, locale } = useLanguage()
   const [initial] = useState(cachedFirstPage)
-  const [data, setData] = useState<any[]>(initial?.data ?? [])
+  const [data, setData] = useState<Tx[]>(initial?.data ?? [])
   const [loading, setLoading] = useState(!initial?.data)
   const [loadingMore, setLoadingMore] = useState(false)
   const [page, setPage] = useState(1)
@@ -53,6 +57,14 @@ export default function TransactionsPage() {
   const [current] = useState(() => ({ month: new Date().getMonth() + 1, year: new Date().getFullYear() }))
   const [selectedMonth, setSelectedMonth] = useState<number>(new Date().getMonth() + 1)
   const [selectedYear, setSelectedYear] = useState<number>(new Date().getFullYear())
+  // Accounts (src/lib/accounts.ts): a filter and a picker once there is more than one
+  const [accountsData, setAccountsData] = useState<AccountsResult | null>(() => peek<AccountsResult>(cacheKeys.accounts) ?? null)
+  const [selectedAccount, setSelectedAccount] = useState<string>('ALL')
+  const allAccounts = accountsData?.accounts ?? []
+  const liveAccounts = allAccounts.filter(a => !a.archivedAt)
+  const defaultAccountId = accountsData?.defaultAccountId ?? ''
+  const multiAccount = liveAccounts.length > 1
+  const accountName = (id: string | null) => allAccounts.find(a => a.id === (id ?? defaultAccountId))?.name ?? ''
 
   // Sheet States
   const [isSheetOpen, setIsSheetOpen] = useState(false)
@@ -69,19 +81,19 @@ export default function TransactionsPage() {
     date: toDateInput(new Date()),
     paymentMethod: 'Cash',
     notes: '',
-    color: '#64748b'
+    color: '#64748b',
+    accountId: ''
   })
   
   // AlertDialog states
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false)
   const [importOpen, setImportOpen] = useState(false)
 
-  useEffect(() => {
-    fetchInitialData()
-  }, [filterType, selectedMonth, selectedYear, sortBy, selectedCategory])
+  const loadAccounts = (force = false) => loadCached(cacheKeys.accounts, getAccounts, { force }).then(d => d && setAccountsData(d)).catch(() => {})
+  useEffect(() => { loadAccounts() }, [])
 
   const fetchInitialData = async (force = false) => {
-    const query: TransactionQuery = { page: 1, limit: 15, type: filterType, month: selectedMonth, year: selectedYear, sortBy, filterCategoryId: selectedCategory }
+    const query: TransactionQuery = { page: 1, limit: 15, type: filterType, month: selectedMonth, year: selectedYear, sortBy, filterCategoryId: selectedCategory, accountId: selectedAccount }
     const key = cacheKeys.transactions(query)
     // Show what we already have for these filters while it refreshes; spinner only when empty
     const cached = peek<TransactionsResult>(key)
@@ -103,11 +115,17 @@ export default function TransactionsPage() {
     setLoading(false)
   }
 
+  useEffect(() => {
+    // Shows cached rows for the new filters at once (the cache is an external store), then refreshes
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    fetchInitialData()
+  }, [filterType, selectedMonth, selectedYear, sortBy, selectedCategory, selectedAccount])
+
   const loadMore = async () => {
     if (page >= totalPages || loadingMore) return
     setLoadingMore(true)
     const nextPage = page + 1
-    const res = await getTransactions({ page: nextPage, limit: 15, type: filterType, month: selectedMonth, year: selectedYear, sortBy, filterCategoryId: selectedCategory })
+    const res = await getTransactions({ page: nextPage, limit: 15, type: filterType, month: selectedMonth, year: selectedYear, sortBy, filterCategoryId: selectedCategory, accountId: selectedAccount })
     if (res.data) {
       setData(prev => [...prev, ...res.data])
       setPage(nextPage)
@@ -126,7 +144,7 @@ export default function TransactionsPage() {
       }
     })
     if (node) observer.current.observe(node)
-  }, [loading, loadingMore, page, totalPages, filterType, selectedMonth, selectedYear, sortBy, selectedCategory])
+  }, [loading, loadingMore, page, totalPages, filterType, selectedMonth, selectedYear, sortBy, selectedCategory, selectedAccount])
 
   const handleFilter = (type: TransactionType) => {
     if (filterType === type) return
@@ -144,14 +162,15 @@ export default function TransactionsPage() {
 
   const exportToExcel = () => runExport(async () => {
     toast.info(t('transactions.export.preparing'))
-    const res = await getTransactions({ page: 1, limit: 10000, type: filterType, month: selectedMonth, year: selectedYear, sortBy, filterCategoryId: selectedCategory })
+    const res = await getTransactions({ page: 1, limit: 10000, type: filterType, month: selectedMonth, year: selectedYear, sortBy, filterCategoryId: selectedCategory, accountId: selectedAccount })
     if (res.data && res.data.length > 0) {
-      const exportData = res.data.map((tx: any) => ({
+      const exportData = res.data.map((tx: Tx) => ({
         [t('transactions.table.date')]: new Date(tx.date).toLocaleDateString(locale),
         [t('transactions.table.type')]: tx.type === 'INCOME' ? t('common.income') : t('common.expense'),
         [t('transactions.table.category')]: tc(tx.category || 'Other Expense'),
         [t('transactions.table.amount')]: tx.amount,
-        [t('transactions.table.notes')]: tx.note || ''
+        [t('transactions.table.notes')]: tx.note || '',
+        ...(multiAccount ? { [t('accounts.field')]: accountName(tx.accountId) } : {})
       }))
       
       const worksheet = XLSX.utils.json_to_sheet(exportData)
@@ -177,12 +196,14 @@ export default function TransactionsPage() {
       date: toDateInput(new Date()),
       paymentMethod: 'Cash',
       notes: '',
-      color: categoryColors['Other Expense'] || DEFAULT_CATEGORY_COLORS['Other Expense'] || '#64748b'
+      color: categoryColors['Other Expense'] || DEFAULT_CATEGORY_COLORS['Other Expense'] || '#64748b',
+      // Filtering by an account: new entries go there; otherwise the default account
+      accountId: selectedAccount !== 'ALL' ? selectedAccount : defaultAccountId
     })
     setIsSheetOpen(true)
   }
 
-  const openEditSheet = (tx: any) => {
+  const openEditSheet = (tx: Tx) => {
     setEditId(tx.id)
     const availableCategoriesForTx = tx.type === 'INCOME' ? INCOME_CATEGORIES : EXPENSE_CATEGORIES
     const c = tx.category || 'Other'
@@ -193,9 +214,11 @@ export default function TransactionsPage() {
       category: c,
       type: tx.type,
       date: toDateInput(new Date(tx.date)),
-      paymentMethod: tx.paymentMethod || 'Cash',
+      paymentMethod: 'Cash',
       notes: tx.note || '',
-      color: categoryColors[c] || DEFAULT_CATEGORY_COLORS[c] || '#64748b'
+      color: categoryColors[c] || DEFAULT_CATEGORY_COLORS[c] || '#64748b',
+      // No account = the default account; an empty value keeps it that way on save
+      accountId: tx.accountId ?? ''
     })
     setIsSheetOpen(true)
   }
@@ -330,6 +353,15 @@ export default function TransactionsPage() {
                   ...customCategories.map(c => ({ value: c, label: `${c} · ${t('transactions.filter.custom')}` })),
                 ]}
               />
+              {(multiAccount || selectedAccount !== 'ALL') && (
+                <Select
+                  aria-label={t('accounts.field')}
+                  className="h-8 w-auto min-w-32"
+                  value={selectedAccount}
+                  onValueChange={v => { setPage(1); setSelectedAccount(v) }}
+                  options={[{ value: 'ALL', label: t('accounts.all') }, ...allAccounts.map(a => ({ value: a.id, label: a.name }))]}
+                />
+              )}
             </CardDescription>
           </div>
           <div className="flex flex-wrap items-center gap-2 bg-secondary/50 p-1 rounded-lg">
@@ -402,6 +434,9 @@ export default function TransactionsPage() {
                             <span className="text-xs text-muted-foreground whitespace-nowrap">
                               {new Date(tx.date).toLocaleDateString(locale, { day: 'numeric', month: 'short', year: 'numeric' })}
                             </span>
+                            {multiAccount && (
+                              <span className="rounded border border-border/60 px-1.5 py-0.5 text-[11px] text-muted-foreground">{accountName(tx.accountId)}</span>
+                            )}
                           </div>
                           <p className="font-medium text-foreground text-sm line-clamp-2 md:text-base">{tx.note || t('transactions.no_note')}</p>
                         </div>
@@ -449,7 +484,30 @@ export default function TransactionsPage() {
             <SheetTitle>{editId ? t('transactions.form.title.edit') : t('transactions.form.title.add')}</SheetTitle>
             <SheetDescription>{t('transactions.form.desc')}</SheetDescription>
           </SheetHeader>
-          <form onSubmit={handleFormSubmit} className="space-y-6 mt-8">
+          {/* New entries can also be a transfer between accounts (not income, not spending) */}
+          {!editId && (
+            <div className="mt-8 grid grid-cols-3 gap-1 rounded-lg bg-secondary/50 p-1" role="group" aria-label={t('transactions.table.type')}>
+              {([['EXPENSE', t('common.expense')], ['INCOME', t('common.income')], ['TRANSFER', t('accounts.transfer')]] as const).map(([value, label]) => (
+                <button key={value} type="button" aria-pressed={formData.type === value}
+                  onClick={() => setFormData({ ...formData, type: value })}
+                  className={`rounded-md py-1.5 text-sm font-medium transition-colors ${formData.type === value ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}>
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+          {!editId && formData.type === 'TRANSFER' ? (
+            <div className="mt-6">
+              <TransferForm accounts={liveAccounts} initialFrom={formData.accountId || undefined} onSaved={() => {
+                setIsSheetOpen(false)
+                toast.info(t('accounts.transfer_where'))
+                invalidateAll()
+                loadAccounts(true)
+              }} />
+            </div>
+          ) : (
+          <form onSubmit={handleFormSubmit} className={`space-y-6 ${editId ? 'mt-8' : 'mt-6'}`}>
+            {editId && (
             <div className="space-y-2">
               <label className="text-sm font-medium">{t('transactions.table.type')}</label>
               <Select
@@ -460,6 +518,7 @@ export default function TransactionsPage() {
                 options={[{ value: "EXPENSE", label: t('common.expense') }, { value: "INCOME", label: t('common.income') }]}
               />
             </div>
+            )}
             <div className="space-y-2">
               <label className="text-sm font-medium">{t('transactions.table.amount')}</label>
               <Input 
@@ -515,6 +574,22 @@ export default function TransactionsPage() {
                 </motion.div>
               )}
             </div>
+            {multiAccount && (
+              <div className="space-y-2">
+                <label className="text-sm font-medium">{t('accounts.field')}</label>
+                <Select
+                  aria-label={t('accounts.field')}
+                  className="h-10"
+                  value={formData.accountId || defaultAccountId}
+                  onValueChange={v => setFormData({ ...formData, accountId: v })}
+                  options={[
+                    ...liveAccounts.map(a => ({ value: a.id, label: a.name })),
+                    // An archived account stays selectable on a row that already uses it
+                    ...allAccounts.filter(a => a.archivedAt && a.id === formData.accountId).map(a => ({ value: a.id, label: a.name })),
+                  ]}
+                />
+              </div>
+            )}
             <div className="space-y-2">
               <label className="text-sm font-medium">{t('transactions.table.date')}</label>
               <Input 
@@ -547,6 +622,7 @@ export default function TransactionsPage() {
               </Button>
             </SheetFooter>
           </form>
+          )}
         </SheetContent>
       </Sheet>
 

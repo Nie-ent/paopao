@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from "react"
 import Link from "next/link"
 import { useFormStatus } from "react-dom"
-import { BadgeCheck, Bell, ChevronRight, Crown, FileText, Globe, GraduationCap, LogOut, Palette, Sparkles } from "lucide-react"
+import { BadgeCheck, Bell, ChevronRight, Crown, FileText, Globe, GraduationCap, Landmark, LogOut, Palette, Sparkles } from "lucide-react"
 
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { UserAvatar } from "@/components/ui/user-avatar"
@@ -97,6 +97,7 @@ export default function SettingsPage() {
 
       <Group title={t("settings2.group_money")}>
         <PaydaySetting />
+        <Row icon={Landmark} title={t("nav.accounts")} desc={t("accounts.subtitle")} href="/accounts" />
         <Row icon={Palette} title={t("settings2.categories")} desc={t("settings2.categories_desc")} onClick={() => setCategoriesOpen(true)} />
       </Group>
 

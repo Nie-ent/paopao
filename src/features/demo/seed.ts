@@ -7,6 +7,10 @@ const RESET_AFTER_MS = 24 * 60 * 60 * 1000
 type TxType = "INCOME" | "EXPENSE"
 type DemoTx = { type: TxType; amount: number; category: string; note: string; date: Date }
 
+/** Demo entries paid in cash or on the credit card (by note); everything else uses the bank account */
+const CASH_NOTES = ["Pad kra pao", "Khao man gai", "Boat noodles", "Thai tea", "Som tam", "BTS to office"]
+const CARD_NOTES = ["Shopee order", "Uniqlo", "Lazada gadget", "Running shoes", "Movie night", "Bowling with friends", "Shabu dinner", "Grab ride"]
+
 // Small seeded PRNG so a given day always produces the same demo data
 function mulberry32(seed: number) {
   return () => {
@@ -117,12 +121,40 @@ export async function resetDemoData(now = new Date()) {
     },
   })
 
+  const historyStart = new Date(now.getFullYear(), now.getMonth() - (MONTHS_OF_HISTORY - 1), 1)
+
+  // Accounts, so the demo shows balances per account, transfers and an adjustment
+  const [bank, cash, card] = await Promise.all([
+    prisma.account.create({ data: { userId: user.id, name: "KBank เงินเดือน", kind: "BANK", bankCode: "KBANK", last4: "4821", openingBalance: 25000, openingDate: historyStart, position: 0 } }),
+    prisma.account.create({ data: { userId: user.id, name: "เงินสด", kind: "CASH", openingBalance: 800, openingDate: historyStart, position: 1 } }),
+    prisma.account.create({ data: { userId: user.id, name: "บัตรเครดิต KTC", kind: "CREDIT_CARD", last4: "9012", openingBalance: 0, openingDate: historyStart, position: 2 } }),
+  ])
+  await prisma.user.update({ where: { id: user.id }, data: { defaultAccountId: bank.id, onboardedAt: historyStart } })
+
   const txs = buildTransactions(now)
+  // Street food and BTS fares in cash, shopping and nights out on the card, the rest from the bank
+  const accountFor = (t: DemoTx) => {
+    if (t.type === "EXPENSE" && CASH_NOTES.some(n => t.note.startsWith(n))) return cash.id
+    if (t.type === "EXPENSE" && CARD_NOTES.some(n => t.note.startsWith(n))) return card.id
+    return null // the default account (KBank)
+  }
   await prisma.transaction.createMany({
-    data: txs.map(t => ({ userId: user.id, type: t.type, amount: t.amount, categoryId: categoryId(t.category), note: t.note, date: t.date })),
+    data: txs.map(t => ({ userId: user.id, type: t.type, amount: t.amount, categoryId: categoryId(t.category), note: t.note, date: t.date, accountId: accountFor(t) })),
   })
 
-  const historyStart = new Date(now.getFullYear(), now.getMonth() - (MONTHS_OF_HISTORY - 1), 1)
+  // Monthly: cash from the ATM on the 1st; the card's previous month paid from the bank on the 10th
+  const transfers: { fromAccountId: string; toAccountId: string; amount: number; date: Date; note: string }[] = []
+  for (let m = 0; m < MONTHS_OF_HISTORY; m++) {
+    const y = historyStart.getFullYear(), mo = historyStart.getMonth() + m
+    const atm = new Date(y, mo, 1, 18, 5)
+    if (atm <= now) transfers.push({ fromAccountId: bank.id, toAccountId: cash.id, amount: 3500, date: atm, note: "ATM" })
+    const payDay = new Date(y, mo + 1, 10, 9, 30)
+    const cardSpend = txs.filter(t => accountFor(t) === card.id && t.date >= new Date(y, mo, 1) && t.date < new Date(y, mo + 1, 1)).reduce((s, t) => s + t.amount, 0)
+    if (payDay <= now && cardSpend > 0) transfers.push({ fromAccountId: bank.id, toAccountId: card.id, amount: cardSpend, date: payDay, note: "จ่ายบัตร" })
+  }
+  await prisma.accountTransfer.createMany({ data: transfers.map(t => ({ userId: user.id, ...t })) })
+  await prisma.accountAdjustment.create({ data: { userId: user.id, accountId: bank.id, amount: -312.5, date: new Date(now.getTime() - 7 * 86_400_000) } })
+
   await prisma.goal.createMany({
     data: [
       { userId: user.id, type: "FINANCIAL", title: "Emergency Fund (6 months)", description: "Six months of living expenses", targetAmount: 200000, currentAmount: 128000, deadline: new Date(now.getFullYear() + 1, 5, 30) },

@@ -71,16 +71,21 @@ export async function acceptPDPA() {
 
   // Recorded for the user of the verified session
   const lineId = resolveLineId(userObj)
+  // New users go on to the short, skippable first-run setup (payday, accounts, how to use LINE).
+  // Existing users also land here when the PDPA cookie expires or on a new device: they go home.
+  let next = "/"
   if (lineId) {
     try {
+      const before = await prisma.user.findUnique({ where: { lineId }, select: { hasAcceptedPDPA: true, onboardedAt: true } })
       await prisma.user.update({ where: { lineId }, data: { hasAcceptedPDPA: true } })
+      if (before && !before.hasAcceptedPDPA && !before.onboardedAt) next = "/setup"
     } catch (error) {
       console.error("Failed to update PDPA acceptance:", error)
     }
   }
 
   cookieStore.set("pdpa_accepted", "true", { maxAge: 60 * 60 * 24 * 30, path: '/' })
-  redirect("/")
+  redirect(next)
 }
 
 /** The signed-in identity: a signed LINE session, or the shared demo account. Null otherwise. */
