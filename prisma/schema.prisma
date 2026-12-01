@@ -93,6 +93,13 @@ model User {
   referralCode     String?          @unique
   referralsMade    Referral[]       @relation("referrer")
   referredBy       Referral?        @relation("referee")
+  /// LINE entries wait for a tap on "ยืนยันบันทึก" (the old flow). Off = saved at once, with
+  /// edit / undo buttons on the reply (src/lib/pending-entry.ts, decideEntryFlow)
+  confirmBeforeSave Boolean         @default(false)
+  /// "แก้ยอด" on a saved LINE entry: the encoded card action (saved|amount|…) whose transaction
+  /// the next typed number replaces, until amountEditUntil
+  amountEditTarget String?
+  amountEditUntil  DateTime?
 
   createdAt        DateTime         @default(now())
   updatedAt        DateTime         @default(now()) @updatedAt

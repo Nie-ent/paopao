@@ -9,6 +9,8 @@ export const FEATURES = {
   line_invite: { label: "ขอลิงก์ชวนเพื่อน", group: "LINE" },
   line_bill_answer: { label: "ตอบบิลประจำ", group: "LINE" },
   line_pro_payment: { label: "จ่าย Pro ด้วยสลิป", group: "LINE" },
+  line_entry_edit: { label: "แก้รายการที่บันทึกแล้ว (LINE)", group: "LINE" },
+  line_entry_undo: { label: "ยกเลิกรายการที่บันทึกแล้ว (LINE)", group: "LINE" },
   // Web / LIFF dashboard
   web_entry: { label: "เพิ่มรายการบนเว็บ", group: "เว็บ" },
   web_chat: { label: "แชท AI", group: "เว็บ" },

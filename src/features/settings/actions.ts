@@ -85,6 +85,15 @@ export async function setBriefFrequency(frequency: string) {
   return { success: true }
 }
 
+/** LINE entries: confirm each one before it is saved (the old flow), or save at once with undo (src/lib/pending-entry.ts). */
+export async function setConfirmBeforeSave(on: boolean) {
+  const user = await getCurrentUser()
+  if (!user) return { error: "Unauthorized" }
+  if (typeof on !== "boolean") return { error: "Invalid" }
+  await prisma.user.update({ where: { id: user.id }, data: { confirmBeforeSave: on } })
+  return { success: true }
+}
+
 /** Sets the day the user is paid (1–31), or null for calendar months (src/lib/pay-cycle.ts). */
 export async function setPayday(day: number | null) {
   const user = await getCurrentUser()
