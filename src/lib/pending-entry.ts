@@ -1,7 +1,9 @@
 /**
- * Confirm-before-save for entries read from LINE messages. The bot reads "กาแฟ 65" (or a slip),
- * keeps it as a draft and shows a card: confirm, change the amount, change the category or cancel.
- * Only "confirm" writes transactions. Pure helpers; the database side lives in line.service.
+ * Entries read from LINE messages. By default the bot saves "กาแฟ 65" (or a slip) right away and
+ * the reply lets the user fix or undo it (see "save first, undo later" below). When the user turns
+ * on confirm-before-save, or something needs a look (decideEntryFlow), it keeps a draft instead and
+ * shows a card: confirm, change the amount, change the category or cancel; only "confirm" writes
+ * transactions. Pure helpers; the database side lives in line.service.
  */
 import { EXPENSE_CATEGORIES, INCOME_CATEGORIES } from "@/lib/categories"
 import { isValidAmount } from "@/lib/money"
@@ -119,4 +121,86 @@ export function applyCaption(items: DraftItem[], caption: string, category: { ty
   const text = caption.trim()
   const note = (item.note && !item.note.includes(text) ? `${text} · ${item.note}` : item.note?.includes(text) ? item.note : text).slice(0, MAX_NOTE)
   return editItem(items, index, { note, ...(category && category.type === item.type ? { category: category.category } : {}) })
+}
+
+// ---------- save first, undo later ----------
+//
+// With User.confirmBeforeSave off (the default), an entry is saved as soon as it is read and the
+// "บันทึกแล้ว" card carries buttons that act on the saved transactions: change the amount, the
+// category or income ↔ expense, or undo (delete exactly those transactions).
+
+/** What the reply to an entry does: save straight away, or keep a draft and ask first */
+export type EntryFlow = "save" | "confirm"
+
+export type EntrySignals = {
+  /** The user chose to confirm every entry (settings, "ยืนยันก่อนบันทึก (แบบเดิม)") */
+  confirmBeforeSave: boolean
+  /** Items read from this message */
+  itemCount: number
+  /** Slips in this message that look already recorded (same reference or image) */
+  duplicates: number
+  /** A slip at a Pro price whose receiver didn't match */
+  receiverMismatch: boolean
+  /** The AI said it wasn't sure of what it read */
+  uncertain: boolean
+}
+
+/**
+ * Save straight away unless something needs a look first: the user wants to confirm every entry,
+ * a slip may be a duplicate, a Pro-price slip went to someone else, the AI wasn't sure, or the
+ * message held more items than the saved card can give buttons to.
+ */
+export function decideEntryFlow(s: EntrySignals): EntryFlow {
+  if (s.confirmBeforeSave) return "confirm"
+  if (s.duplicates > 0 || s.receiverMismatch || s.uncertain) return "confirm"
+  if (s.itemCount > EDITABLE_ITEMS) return "confirm"
+  return "save"
+}
+
+/** Saved entries can be undone from the card for this long; after that they are edited on the web */
+export const UNDO_WINDOW_MS = 24 * 60 * 60 * 1000
+/** "แก้ยอด" on a saved entry waits this long for the number */
+export const AMOUNT_EDIT_TTL_MS = 60 * 60 * 1000
+
+export function canUndo(createdAt: Date, now = new Date()): boolean {
+  return now.getTime() - createdAt.getTime() <= UNDO_WINDOW_MS
+}
+
+/**
+ * Buttons on the "saved" card. Each carries the ids of every transaction on the card (so the card
+ * can be shown again after an edit) and, for per-item edits, which one.
+ */
+export type SavedAction =
+  | { action: "undo"; ids: string[] }
+  | { action: "amount"; ids: string[]; index: number }
+  | { action: "pickCategory"; ids: string[]; index: number }
+  | { action: "setCategory"; ids: string[]; index: number; category: string }
+  | { action: "flipType"; ids: string[]; index: number }
+
+const ID_RE = /^[\w-]{8,64}$/
+
+// Postback data is limited to 300 characters: 5 ids (36 each) + a 60-character category fit
+export function encodeSavedAction(a: SavedAction): string {
+  const ids = a.ids.join(",")
+  switch (a.action) {
+    case "undo": return `saved|undo|${ids}`
+    case "amount": case "pickCategory": case "flipType": return `saved|${a.action}|${ids}|${a.index}`
+    case "setCategory": return `saved|setCategory|${ids}|${a.index}|${a.category}`
+  }
+}
+
+export function parseSavedAction(data: string): SavedAction | null {
+  const [tag, action, rawIds, rawIndex, ...rest] = data.split("|")
+  if (tag !== "saved" || !rawIds) return null
+  const ids = rawIds.split(",")
+  if (ids.length > EDITABLE_ITEMS || !ids.every(id => ID_RE.test(id)) || new Set(ids).size !== ids.length) return null
+  if (action === "undo" && rawIndex === undefined) return { action, ids }
+  const index = Number(rawIndex)
+  if (rawIndex === undefined || !Number.isInteger(index) || index < 0 || index >= ids.length) return null
+  if ((action === "amount" || action === "pickCategory" || action === "flipType") && rest.length === 0) return { action, ids, index }
+  if (action === "setCategory" && rest.length > 0) {
+    const category = rest.join("|").trim()
+    return category ? { action, ids, index, category } : null
+  }
+  return null
 }

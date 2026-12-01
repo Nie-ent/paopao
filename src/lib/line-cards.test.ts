@@ -82,6 +82,29 @@ describe("recordedCard", () => {
     const msg = recordedCard({ items: [{ type: "INCOME", amount: 1, category: "My Side Gig", note: "" }], dashboardUrl: URL, now })
     expect(lineViolations(msg)).toEqual([])
   })
+
+  it("without saved ids it has no edit or undo buttons", () => {
+    const json = JSON.stringify(recordedCard({ items: [{ type: "EXPENSE", amount: 65, category: "Food" }], dashboardUrl: URL, now }).contents)
+    expect(json).not.toContain("saved|")
+  })
+
+  const txIds = ["3bfdc40d-2881-47b7-a31e-85e9897df35a", "9c1e6a52-0d1f-4b0e-8d43-0f1c2a7b5e11", "a0b1c2d3-e4f5-4a6b-8c7d-9e0f1a2b3c4d", "b1c2d3e4-f5a6-4b7c-9d8e-0f1a2b3c4d5e", "c2d3e4f5-a6b7-4c8d-8e9f-1a2b3c4d5e6f"]
+
+  it("saved entries get per-item edits and an undo for exactly those transactions", () => {
+    const items = txIds.map((_, i) => ({ type: (i === 1 ? "INCOME" : "EXPENSE") as "INCOME" | "EXPENSE", amount: 10 + i, category: "Food", note: "กาแฟ" }))
+    const msg = recordedCard({ items, dashboardUrl: URL, now, savedIds: txIds })
+    expect(lineViolations(msg)).toEqual([])
+    const json = JSON.stringify(msg.contents)
+    expect(json).toContain(`saved|undo|${txIds.join(",")}`)
+    expect(json).toContain(`saved|amount|${txIds.join(",")}|4`)
+    expect(json).toContain(`saved|flipType|${txIds.join(",")}|1`)
+    expect(json).toContain("ยกเลิกทั้ง 5 รายการ")
+  })
+
+  it("ignores saved ids that don't line up with the items", () => {
+    const json = JSON.stringify(recordedCard({ items: [{ type: "EXPENSE", amount: 65, category: "Food" }], dashboardUrl: URL, now, savedIds: txIds.slice(0, 2) }).contents)
+    expect(json).not.toContain("saved|")
+  })
 })
 
 describe("other cards", () => {

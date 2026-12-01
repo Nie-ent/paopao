@@ -10,6 +10,8 @@ export interface ExtractedTransaction {
   isSubscriptionPayment?: boolean;
   /** Bank reference printed on a slip, as read by the AI */
   referenceNo?: string;
+  /** The AI had to guess the amount or direction; the entry is shown for confirmation instead of saved */
+  uncertain?: boolean;
 }
 
 function buildAIConfig(userCategories: string[] = []) {
@@ -39,6 +41,10 @@ function buildAIConfig(userCategories: string[] = []) {
       referenceNo: {
         type: Type.STRING,
         description: "For bank slips only: the transaction reference number exactly as printed (labels like 'เลขที่รายการ', 'รหัสอ้างอิง', 'Ref', 'Transaction ID'). Empty string if there is none or it is not a slip."
+      },
+      uncertain: {
+        type: Type.BOOLEAN,
+        description: "True ONLY IF the amount, or whether money came in or went out, had to be guessed (blurry or cut-off image, several possible amounts, unclear wording). False when it is clearly readable."
       },
       isSubscriptionPayment: {
         type: Type.BOOLEAN,

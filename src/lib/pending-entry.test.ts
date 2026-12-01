@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { applyCaption, captionTarget, categoryChoices, editItem, encodeEntryAction, isCaptionText, parseDraftItems, parseEntryAction, typeForCategory, type DraftItem, type EntryAction } from "./pending-entry"
+import { applyCaption, canUndo, captionTarget, categoryChoices, decideEntryFlow, editItem, encodeEntryAction, encodeSavedAction, isCaptionText, parseDraftItems, parseEntryAction, parseSavedAction, typeForCategory, UNDO_WINDOW_MS, type DraftItem, type EntryAction, type EntrySignals, type SavedAction } from "./pending-entry"
 
 const id = "3bfdc40d-2881-47b7-a31e-85e9897df35a"
 
@@ -76,5 +76,63 @@ describe("slip captions", () => {
   it("has nothing to caption without a slip", () => {
     expect(captionTarget([typed])).toBe(-1)
     expect(applyCaption([typed], "ค่าบะหมี่", null)).toBeNull()
+  })
+})
+
+describe("save or confirm", () => {
+  const plain: EntrySignals = { confirmBeforeSave: false, itemCount: 1, duplicates: 0, receiverMismatch: false, uncertain: false }
+
+  it("saves a plain entry straight away by default, up to 5 items", () => {
+    expect(decideEntryFlow(plain)).toBe("save")
+    expect(decideEntryFlow({ ...plain, itemCount: 5 })).toBe("save")
+  })
+  it("asks first when the user turned confirm-before-save on", () => {
+    expect(decideEntryFlow({ ...plain, confirmBeforeSave: true })).toBe("confirm")
+  })
+  it("asks first when something needs a look", () => {
+    expect(decideEntryFlow({ ...plain, duplicates: 1 })).toBe("confirm")
+    expect(decideEntryFlow({ ...plain, receiverMismatch: true })).toBe("confirm")
+    expect(decideEntryFlow({ ...plain, uncertain: true })).toBe("confirm")
+    expect(decideEntryFlow({ ...plain, itemCount: 6 })).toBe("confirm")
+  })
+  it("undo works for 24 hours", () => {
+    const now = new Date("2026-12-01T12:00:00Z")
+    expect(canUndo(new Date(now.getTime() - UNDO_WINDOW_MS), now)).toBe(true)
+    expect(canUndo(new Date(now.getTime() - UNDO_WINDOW_MS - 1), now)).toBe(false)
+  })
+})
+
+describe("saved-entry postbacks", () => {
+  const ids = ["3bfdc40d-2881-47b7-a31e-85e9897df35a", "9c1e6a52-0d1f-4b0e-8d43-0f1c2a7b5e11", "a0b1c2d3-e4f5-4a6b-8c7d-9e0f1a2b3c4d", "b1c2d3e4-f5a6-4b7c-9d8e-0f1a2b3c4d5e", "c2d3e4f5-a6b7-4c8d-8e9f-1a2b3c4d5e6f"]
+
+  it("round-trips every action within LINE's 300-character limit, even 5 ids and a long category", () => {
+    const actions: SavedAction[] = [
+      { action: "undo", ids }, { action: "undo", ids: [id] },
+      { action: "amount", ids, index: 4 }, { action: "pickCategory", ids: [id], index: 0 },
+      { action: "flipType", ids, index: 2 },
+      { action: "setCategory", ids, index: 1, category: "Debt Payment" },
+      { action: "setCategory", ids, index: 4, category: "ค".repeat(60) },
+      { action: "setCategory", ids: [id], index: 0, category: "หนี้บัตร | ร้าน A" },
+    ]
+    for (const a of actions) {
+      const data = encodeSavedAction(a)
+      expect(data.length).toBeLessThanOrEqual(300)
+      expect(parseSavedAction(data)).toEqual(a)
+    }
+  })
+  it("rejects other postbacks and malformed data", () => {
+    const six = [...ids, "d3e4f5a6-b7c8-4d9e-8f0a-2b3c4d5e6f7a"].join(",")
+    for (const d of [
+      `entry|save|${id}`, "saved|undo", "saved|undo|x", `saved|undo|${id}|0`, `saved|undo|${six}`, `saved|undo|${id},${id}`,
+      `saved|amount|${id}`, `saved|amount|${id}|1`, `saved|amount|${id}|-1`, `saved|setCategory|${id}|0|`, `saved|delete|${id}`,
+      `saved|undo|${id};drop`,
+    ]) {
+      expect(parseSavedAction(d), d).toBeNull()
+    }
+  })
+  it("draft and saved postbacks never parse as each other (cards already sent keep working)", () => {
+    expect(parseEntryAction(encodeSavedAction({ action: "undo", ids: [id] }))).toBeNull()
+    expect(parseSavedAction(encodeEntryAction({ action: "save", draftId: id }))).toBeNull()
+    expect(parseEntryAction(`entry|amount|${id}|2`)).toEqual({ action: "amount", draftId: id, index: 2 })
   })
 })

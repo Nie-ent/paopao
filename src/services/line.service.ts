@@ -6,16 +6,16 @@ import prisma from "@/lib/db";
 import { classifyByKeywords, quickParseTransaction } from "@/services/quick-parse";
 import { FALLBACK_CATEGORY } from "@/lib/categories";
 import { hashImage, normalizeReference } from "@/lib/slip";
-import { Prisma } from "@prisma/client";
+import { Prisma, type User } from "@prisma/client";
 import { bangkokDate, bangkokParts } from "@/lib/dates";
 import { extendProExpiry, isProActive, LIMITS, planForAmount, PRO_PLANS, TRIAL_DAYS, type ProPlan } from "@/lib/subscription";
 import { proPlanFor, verifySlipImage } from "@/lib/slip-verify";
 import { startProTrial } from "@/lib/trial";
 import { billReference, parseBillAnswer } from "@/lib/bills";
 import { siteUrl } from "@/lib/site";
-import { askAmountMessage, budgetTone, categoryLabel, categoryPickerMessage, confirmCard, duplicateCard, inviteCard, loginCard, welcomeCard, proActivatedCard, recordedCard, summaryCard, summaryPickerCard, upsellCard } from "@/lib/line-cards";
+import { askAmountMessage, budgetTone, categoryLabel, categoryPickerMessage, confirmCard, duplicateCard, inviteCard, loginCard, welcomeCard, proActivatedCard, recordedCard, savedCategoryPickerMessage, summaryCard, summaryPickerCard, upsellCard } from "@/lib/line-cards";
 import { normalizeAmountText, parseAmountOnly } from "@/lib/amount-text";
-import { applyCaption, CAPTION_WINDOW_MS, captionTarget, categoryChoices, DRAFT_TTL_MS, editItem, isCaptionText, parseDraftItems, parseEntryAction, typeForCategory, type DraftItem, type EntryAction } from "@/lib/pending-entry";
+import { AMOUNT_EDIT_TTL_MS, applyCaption, CAPTION_WINDOW_MS, canUndo, captionTarget, categoryChoices, decideEntryFlow, DRAFT_TTL_MS, editItem, encodeSavedAction, isCaptionText, parseDraftItems, parseEntryAction, parseSavedAction, typeForCategory, type DraftItem, type EntryAction, type SavedAction } from "@/lib/pending-entry";
 import { buildSummary, isSummaryRequest, parseSummaryAnswer, summaryRange, type SummaryPeriod } from "@/lib/summary";
 import { isTrialEligible } from "@/lib/subscription";
 import type { messagingApi } from "@line/bot-sdk";
@@ -51,7 +51,7 @@ async function getOrCreateUser(lineId: string) {
 /**
  * Checks and resets AI quota if a new month has started.
  */
-async function checkAndResetAiQuota(user: any) {
+async function checkAndResetAiQuota(user: User) {
   const now = new Date();
   if (!user.aiQuotaResetDate || now >= user.aiQuotaResetDate) {
     const { year, month } = bangkokParts(now);
@@ -103,6 +103,8 @@ async function handleEvent(event: any) {
     if (period) return handleSummaryAnswer(event.source.userId, event.replyToken, period);
     const entryAction = parseEntryAction(event.postback.data);
     if (entryAction) return handleEntryAction(event.source.userId, event.replyToken, entryAction);
+    const savedAction = parseSavedAction(event.postback.data);
+    if (savedAction) return handleSavedAction(event.source.userId, event.replyToken, savedAction);
     return handleBillAnswer(event.source.userId, event.replyToken, event.postback.data);
   }
   if (event.type !== "message" || !event.message || !event.source.userId) {
@@ -125,11 +127,21 @@ async function handleEvent(event: any) {
     let duplicateNotice = "";
     let duplicateList: { date: Date; amount: number }[] = [];
     const slipNotices: string[] = [];
+    let receiverMismatch = false;
     let captionReply: { caption: string; since: Date; wait: boolean } | null = null;
 
     if (messageEvent.message.type === "text") {
       const textMessage = messageEvent.message as any;
       const text = textMessage.text.trim().toLowerCase();
+
+      // The user tapped "แก้ยอด" on a saved entry: a bare number now replaces that transaction's amount
+      if (user.amountEditTarget) {
+        const target = user.amountEditUntil && user.amountEditUntil > new Date() ? parseSavedAction(user.amountEditTarget) : null;
+        await prisma.user.update({ where: { id: user.id }, data: { amountEditTarget: null, amountEditUntil: null } });
+        const amount = parseAmountOnly(textMessage.text);
+        if (target?.action === "amount" && amount) return applySavedAmount(user.id, actualReplyToken, target, amount);
+        // Not a number: treat it as a new message below
+      }
 
       // The user tapped "แก้ยอด" on a draft: a bare number now replaces that item's amount
       const awaiting = await openDraft(user.id);
@@ -201,7 +213,7 @@ async function handleEvent(event: any) {
       if (isCaptionText(cleanText)) {
         const since = new Date((Number(messageEvent.timestamp) || Date.now()) - CAPTION_WINDOW_MS);
         captionReply = { caption: cleanText.trim(), since, wait: isProActive(user) };
-        const captioned = await captionSlip(user.id, actualReplyToken, captionReply.caption, since, 0);
+        const captioned = await captionSlip(user.id, actualReplyToken, captionReply.caption, since, 0, !user.confirmBeforeSave);
         if (captioned) return captioned;
       }
       // Simple single-item messages are parsed without AI; anything else goes to the LLM
@@ -290,7 +302,7 @@ async function handleEvent(event: any) {
         const result = await redeemProPaymentFromImages(user.id, buffersToProcess);
         if (result.kind === "reply") return reply(actualReplyToken, result.card ? [result.card] : [], result.text);
         // A real transfer, so it is still recorded, but the user must know Pro wasn't renewed
-        if (result.kind === "receiver_mismatch") slipNotices.push(RECEIVER_MISMATCH_NOTICE);
+        if (result.kind === "receiver_mismatch") { slipNotices.push(RECEIVER_MISMATCH_NOTICE); receiverMismatch = true; }
       }
 
       const { fresh, duplicates } = await splitDuplicateSlips(user.id, slips);
@@ -309,13 +321,24 @@ async function handleEvent(event: any) {
     extractedDataArray = extractedDataArray.filter(d => d && isValidAmount(d.amount));
 
     if (extractedDataArray.length === 0 && captionReply?.wait) {
-      const captioned = await captionSlip(user.id, actualReplyToken, captionReply.caption, captionReply.since, CAPTION_WAIT_MS);
+      const captioned = await captionSlip(user.id, actualReplyToken, captionReply.caption, captionReply.since, CAPTION_WAIT_MS, !user.confirmBeforeSave);
       if (captioned) return captioned;
     }
 
     if (extractedDataArray.length === 0) {
       return replyText(actualReplyToken, "ผมไม่สามารถอ่านจำนวนเงินที่ชัดเจนจากข้อความ/รูปภาพของคุณได้ รบกวนพิมพ์ให้ชัดเจนขึ้นหรือส่งสลิปมาอีกครั้งนะครับ! 🙏");
     }
+
+    // Save straight away with edit/undo buttons on the reply, unless the user confirms every entry
+    // or something needs a look first (src/lib/pending-entry.ts, decideEntryFlow)
+    const flow = decideEntryFlow({
+      confirmBeforeSave: !!user.confirmBeforeSave,
+      itemCount: extractedDataArray.length,
+      duplicates: duplicateList.length,
+      receiverMismatch,
+      uncertain: extractedDataArray.some(d => d.uncertain === true),
+    });
+    if (flow === "save") return recordAndReply(user.id, extractedDataArray, actualReplyToken, { notices: slipNotices, editable: true });
 
     // Show what was read and save only when the user confirms (or edits) it
     const notices = [...(duplicateNotice ? [duplicateNotice] : []), ...slipNotices];
@@ -378,13 +401,15 @@ type SlipTransaction = ExtractedTransaction & { reference?: string | null; slipH
 
 /**
  * Writes the entries and replies with the "recorded" card (budget share of income included).
- * Called when the user confirms a draft, or directly when no draft could be kept.
+ * Called when the user confirms a draft, directly when no draft could be kept, and with
+ * `editable` when an entry is saved without asking: the card then lists only what was written and
+ * carries edit / undo buttons for those transactions.
  */
 async function recordAndReply(
   userId: string,
-  items: SlipTransaction[],
+  allItems: SlipTransaction[],
   replyToken: string,
-  extras: { duplicates?: { date: Date; amount: number }[]; notices?: string[]; duplicateNotice?: string } = {},
+  extras: { duplicates?: { date: Date; amount: number }[]; notices?: string[]; duplicateNotice?: string; editable?: boolean } = {},
 ) {
   const duplicateList = extras.duplicates ?? [];
   const slipNotices = extras.notices ?? [];
@@ -402,9 +427,11 @@ async function recordAndReply(
       return fallback?.id || categories[0].id;
     };
 
-    for (const data of items) {
+    const savedIds: string[] = [];
+    const savedItems: SlipTransaction[] = [];
+    for (const data of allItems) {
       try {
-        await prisma.transaction.create({
+        const created = await prisma.transaction.create({
           data: {
             userId: userId,
             type: data.type,
@@ -413,23 +440,22 @@ async function recordAndReply(
             note: data.note,
             reference: data.reference ?? null,
             slipHash: data.slipHash ?? null,
-          }
+          },
+          select: { id: true },
         });
+        savedIds.push(created.id);
+        savedItems.push(data);
       } catch (error) {
         // Same slip arriving twice at once: the unique index on reference/slipHash rejects the second
         if (!(error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002")) throw error;
       }
     }
+    // Saved without asking: the card shows (and its buttons act on) exactly what was written
+    const items = extras.editable ? savedItems : allItems;
+    if (items.length === 0) return replyText(replyToken, "สลิปนี้เคยบันทึกไปแล้ว จึงไม่บันทึกซ้ำครับ");
 
     // Plain-text version, used as the fallback if LINE rejects the card
-    let statusText = "";
-    if (items.length === 1) {
-      const d = items[0];
-      statusText = `บันทึกรายการสำเร็จ ${d.type === "INCOME" ? "💵" : "💸"}\nยอดเงิน${d.type === "INCOME" ? "รับ" : "จ่าย"}: ฿${d.amount}\nหมวดหมู่: ${categoryLabel(d.category)}\nหมายเหตุ: ${d.note || "-"}`;
-    } else {
-      statusText = `📝 บันทึกสำเร็จทั้งหมด ${items.length} รายการ:\n` +
-        items.map((d, i) => `${i + 1}. ${d.type === "INCOME" ? "➕" : "➖"} ฿${d.amount} | ${categoryLabel(d.category)}`).join("\n");
-    }
+    let statusText = recordedText(items);
     if (duplicateNotice) statusText += `\n\n${duplicateNotice}`;
     for (const notice of slipNotices) statusText += `\n\n${notice}`;
 
@@ -456,8 +482,19 @@ async function recordAndReply(
       budgetRatio,
       duplicates: duplicateList,
       notices: slipNotices,
+      savedIds: extras.editable ? savedIds : undefined,
     });
     return reply(replyToken, [card], statusText);
+}
+
+/** Plain-text list of recorded entries (the fallback when LINE rejects a card) */
+function recordedText(items: { type: "INCOME" | "EXPENSE"; amount: number; category: string; note?: string | null }[]) {
+  if (items.length === 1) {
+    const d = items[0];
+    return `บันทึกรายการสำเร็จ ${d.type === "INCOME" ? "💵" : "💸"}\nยอดเงิน${d.type === "INCOME" ? "รับ" : "จ่าย"}: ฿${d.amount}\nหมวดหมู่: ${categoryLabel(d.category)}\nหมายเหตุ: ${d.note || "-"}`;
+  }
+  return `📝 บันทึกสำเร็จทั้งหมด ${items.length} รายการ:\n` +
+    items.map((d, i) => `${i + 1}. ${d.type === "INCOME" ? "➕" : "➖"} ฿${d.amount} | ${categoryLabel(d.category)}`).join("\n");
 }
 
 
@@ -671,9 +708,10 @@ const CAPTION_POLL_MS = 1_500;
 
 /**
  * Puts `caption` on the latest slip in a draft updated since `since`, waiting up to `waitMs` for
- * one to appear. Replies with the updated card and returns the reply, or null when there's no slip.
+ * one to appear. With `savedToo` (save-first users) a slip saved since `since` counts as well.
+ * Replies with the updated card and returns true, or null when there's no slip.
  */
-async function captionSlip(userId: string, replyToken: string, caption: string, since: Date, waitMs: number) {
+async function captionSlip(userId: string, replyToken: string, caption: string, since: Date, waitMs: number, savedToo = false) {
   const deadline = Date.now() + waitMs;
   for (;;) {
     const draft = await openDraft(userId);
@@ -682,9 +720,11 @@ async function captionSlip(userId: string, replyToken: string, caption: string, 
     if (draft && updated) {
       await prisma.pendingEntry.update({ where: { id: draft.id }, data: { items: updated, awaitingAmount: null } });
       const slip = updated[captionTarget(updated)];
-      return replyDraft(replyToken, userId, draft.id, updated, noticesOf(draft.notices),
+      await replyDraft(replyToken, userId, draft.id, updated, noticesOf(draft.notices),
         `📝 ใส่หมายเหตุ "${caption}" ให้สลิป ${bahtText(slip.amount)} แล้ว ตรวจแล้วกดยืนยันได้เลยครับ`);
+      return true;
     }
+    if (savedToo && await captionSavedSlip(userId, replyToken, caption, since)) return true;
     if (Date.now() + CAPTION_POLL_MS > deadline) return null;
     await new Promise(resolve => setTimeout(resolve, CAPTION_POLL_MS));
   }
@@ -726,6 +766,8 @@ async function handleEntryAction(lineUserId: string, replyToken: string, action:
 
   if (action.action === "amount") {
     await prisma.pendingEntry.update({ where: { id: draft.id }, data: { awaitingAmount: action.index } });
+    // The next number goes to this draft, not to a saved entry whose "แก้ยอด" was tapped earlier
+    await prisma.user.update({ where: { id: user.id }, data: { amountEditTarget: null, amountEditUntil: null } });
     return reply(replyToken, [askAmountMessage(item)], askAmountMessage(item).text);
   }
 
@@ -749,4 +791,124 @@ async function handleEntryAction(lineUserId: string, replyToken: string, action:
   const updated = editItem(items, action.index, patch)!;
   await prisma.pendingEntry.update({ where: { id: draft.id }, data: { items: updated, awaitingAmount: null } });
   return replyDraft(replyToken, user.id, draft.id, updated, notices);
+}
+
+// ---------- save first, undo later ----------
+
+const SAVED_GONE = "ไม่พบรายการนี้แล้ว อาจถูกยกเลิกหรือลบไปแล้วครับ";
+
+const savedSelect = { id: true, type: true, amount: true, note: true, reference: true, slipHash: true, createdAt: true, category: { select: { name: true, color: true } } } as const;
+
+/** The card's transactions that still exist and belong to this user, in the card's order */
+async function savedTransactions(userId: string, ids: string[]) {
+  const rows = await prisma.transaction.findMany({ where: { id: { in: ids }, userId }, select: savedSelect });
+  return ids.map(id => rows.find(r => r.id === id)).filter((r): r is (typeof rows)[number] => !!r);
+}
+
+const asDraftItem = (t: Awaited<ReturnType<typeof savedTransactions>>[number]): DraftItem =>
+  ({ type: t.type as DraftItem["type"], amount: t.amount, category: t.category.name, note: t.note, reference: t.reference, slipHash: t.slipHash });
+
+/** A built-in category or one of the user's own, by exact name */
+const findCategory = (userId: string, name: string) =>
+  prisma.category.findFirst({ where: { name, OR: [{ userId: null }, { userId }] }, select: { id: true, name: true } });
+
+/** The "saved" card again (after an edit), for the card's transactions that still exist */
+async function replySaved(userId: string, replyToken: string, ids: string[], lead?: string) {
+  const rows = await savedTransactions(userId, ids);
+  if (rows.length === 0) return replyText(replyToken, SAVED_GONE);
+  const items = rows.map(r => ({ type: r.type as DraftItem["type"], amount: r.amount, category: r.category.name, categoryColor: r.category.color, note: r.note }));
+  const card = recordedCard({ items, dashboardUrl: appUrl("/"), savedIds: rows.map(r => r.id) });
+  const fallback = recordedText(items);
+  return reply(replyToken, lead ? [{ type: "text", text: lead }, card] : [card], lead ? `${lead}\n\n${fallback}` : fallback);
+}
+
+/** The number typed after "แก้ยอด" on a saved entry */
+async function applySavedAmount(userId: string, replyToken: string, target: Extract<SavedAction, { action: "amount" }>, amount: number) {
+  const { count } = await prisma.transaction.updateMany({ where: { id: target.ids[target.index], userId }, data: { amount } });
+  if (count === 0) return replyText(replyToken, SAVED_GONE);
+  await trackFeature("line_entry_edit", { source: "line", userId });
+  return replySaved(userId, replyToken, target.ids, `แก้ยอดเป็น ${bahtText(amount)} แล้วครับ ✓`);
+}
+
+/**
+ * A slip saved since `since` gets the caption as its note (and the caption's category when it
+ * names one). Replies with the saved card and returns true, or false when there's no such slip.
+ */
+async function captionSavedSlip(userId: string, replyToken: string, caption: string, since: Date) {
+  const tx = await prisma.transaction.findFirst({
+    where: {
+      userId, createdAt: { gte: since },
+      // Slips carry an image hash or a bank reference; bill answers' references start with BILL-
+      OR: [{ slipHash: { not: null } }, { AND: [{ reference: { not: null } }, { NOT: { reference: { startsWith: "BILL-" } } }] }],
+    },
+    orderBy: { createdAt: "desc" },
+    select: savedSelect,
+  });
+  if (!tx) return false;
+  const item = asDraftItem(tx);
+  const updated = applyCaption([item], caption, classifyByKeywords(caption))?.[0];
+  if (!updated) return false;
+  const category = updated.category !== item.category ? await findCategory(userId, updated.category) : null;
+  await prisma.transaction.updateMany({ where: { id: tx.id, userId }, data: { note: updated.note, ...(category ? { categoryId: category.id } : {}) } });
+  await replySaved(userId, replyToken, [tx.id], `📝 ใส่หมายเหตุ "${caption}" ให้สลิป ${bahtText(tx.amount)} แล้วครับ`);
+  return true;
+}
+
+/**
+ * Buttons on the "saved" card: undo (delete exactly those transactions, within 24 hours), change
+ * the amount, the category or income ↔ expense of one of them. Every action is limited to the
+ * tapping LINE user's own transactions.
+ */
+async function handleSavedAction(lineUserId: string, replyToken: string, action: SavedAction) {
+  const user = await prisma.user.findUnique({ where: { lineId: lineUserId }, select: { id: true } });
+  if (!user) return replyText(replyToken, SAVED_GONE);
+  const rows = await savedTransactions(user.id, action.ids);
+
+  if (action.action === "undo") {
+    if (rows.length === 0) return replyText(replyToken, "ยกเลิกไปแล้วครับ ไม่มีรายการให้ลบ 👌");
+    if (!rows.every(r => canUndo(r.createdAt))) {
+      return replyText(replyToken, `บันทึกไว้เกิน 24 ชม. แล้ว จึงยกเลิกจากการ์ดนี้ไม่ได้ครับ แก้หรือลบได้ที่หน้ารายการ: ${appUrl("/transactions")}`);
+    }
+    const { count } = await prisma.transaction.deleteMany({ where: { id: { in: rows.map(r => r.id) }, userId: user.id } });
+    // A pending "แก้ยอด" for one of them has nothing left to change
+    await prisma.user.updateMany({ where: { id: user.id, amountEditTarget: { not: null } }, data: { amountEditTarget: null, amountEditUntil: null } });
+    await trackFeature("line_entry_undo", { source: "line", userId: user.id });
+    if (count === 0) return replyText(replyToken, "ยกเลิกไปแล้วครับ ไม่มีรายการให้ลบ 👌");
+    return replyText(replyToken, count === 1 ? "ยกเลิกแล้ว ลบรายการนี้ออกให้แล้วครับ 👌" : `ยกเลิกแล้ว ลบ ${count} รายการออกให้แล้วครับ 👌`);
+  }
+
+  const tx = rows.find(r => r.id === action.ids[action.index]);
+  if (!tx) return replyText(replyToken, SAVED_GONE);
+  const item = asDraftItem(tx);
+
+  if (action.action === "amount") {
+    await prisma.user.update({ where: { id: user.id }, data: { amountEditTarget: encodeSavedAction(action), amountEditUntil: new Date(Date.now() + AMOUNT_EDIT_TTL_MS) } });
+    // The next number goes to this transaction, not to an open draft
+    await prisma.pendingEntry.updateMany({ where: { userId: user.id, awaitingAmount: { not: null } }, data: { awaitingAmount: null } }).catch(() => {});
+    const message = askAmountMessage(item);
+    return reply(replyToken, [message], message.text);
+  }
+
+  if (action.action === "pickCategory") {
+    const userCategories = (await prisma.category.findMany({ where: { userId: user.id }, select: { name: true } })).map(c => c.name);
+    const message = savedCategoryPickerMessage(action.ids, action.index, item, categoryChoices(item.type, userCategories, item.category));
+    return reply(replyToken, [message], message.text);
+  }
+
+  let type: DraftItem["type"];
+  let category: { id: string; name: string } | null;
+  if (action.action === "setCategory") {
+    category = await findCategory(user.id, action.category);
+    if (!category) return replyText(replyToken, "ไม่พบหมวดนี้ ลองเลือกใหม่อีกครั้งครับ");
+    type = typeForCategory(category.name, item.type);
+  } else {
+    // Income ↔ expense: a built-in category of the old direction no longer fits
+    type = item.type === "INCOME" ? "EXPENSE" : "INCOME";
+    category = await findCategory(user.id, typeForCategory(item.category, type) === type ? item.category : FALLBACK_CATEGORY[type]);
+    if (!category) return replyText(replyToken, SAVED_GONE);
+  }
+  const { count } = await prisma.transaction.updateMany({ where: { id: tx.id, userId: user.id }, data: { type, categoryId: category.id } });
+  if (count === 0) return replyText(replyToken, SAVED_GONE);
+  await trackFeature("line_entry_edit", { source: "line", userId: user.id });
+  return replySaved(user.id, replyToken, action.ids);
 }
