@@ -7,7 +7,7 @@
  */
 import Link from "next/link"
 import { Area, AreaChart, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"
-import { ArrowDownRight, ArrowUpRight, ChevronRight, Loader2, MessageCircle, Plus, Receipt, Sparkles, Target, UserPlus } from "lucide-react"
+import { ArrowDownRight, ArrowUpRight, ChevronRight, Landmark, Loader2, MessageCircle, Plus, Receipt, Sparkles, Target, UserPlus } from "lucide-react"
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 
 export type Slice = { name: string; value: number; color: string }
@@ -31,8 +31,10 @@ function Change({ now, before, upIsGood, t }: { now: number; before: number | nu
 
 export type Allowance = { perDay: number | null; shortfall: number; daysLeft: number; upcoming: number }
 
-export function BalanceCard({ label, sublabel, balance, carryOver, income, expense, previous, allowance, period, t }: {
+export function BalanceCard({ label, sublabel, balance, carryOver, income, expense, previous, allowance, accountsTotal, period, t }: {
   label: string; sublabel?: string; balance: number; carryOver?: number | null; income: number; expense: number
+  /** Money in all accounts now (src/lib/accounts.ts); null until accounts are set up */
+  accountsTotal?: number | null
   previous: { totalIncome: number; totalExpense: number } | null
   allowance?: Allowance | null
   period: React.ReactNode; t: T
@@ -54,6 +56,14 @@ export function BalanceCard({ label, sublabel, balance, carryOver, income, expen
           <p className="mt-1 text-4xl font-bold tracking-tight tabular-nums max-[359px]:text-3xl sm:text-[2.6rem]">{baht(balance)}</p>
           {carryOver != null && carryOver !== 0 && (
             <p className="text-xs text-white/75" data-tour="carry">{t("dash.carry_over", { amount: baht(carryOver) })}</p>
+          )}
+          {accountsTotal != null && (
+            <Link href="/accounts" className="mt-2 inline-flex max-w-full items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-xs text-white hover:bg-white/25">
+              <Landmark className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">{t("accounts.dash_total")}</span>
+              <span className="font-semibold tabular-nums">{baht(accountsTotal)}</span>
+              <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+            </Link>
           )}
         </div>
         <div data-tour="period" className="shrink-0">{period}</div>

@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { Bell, Search, Settings, LogOut, Globe, Sparkles, Crown, Gift, HelpCircle } from "lucide-react"
+import { Bell, Search, Settings, LogOut, Globe, Sparkles, Crown, Gift, HelpCircle, Landmark } from "lucide-react"
 import Link from "next/link"
 import { toast } from "sonner"
 import { signOut } from "@/features/auth/actions"
@@ -142,8 +142,15 @@ export function DashboardHeader() {
               <Settings className="mr-2 h-4 w-4" />
               <span>{t('header.settings')}</span>
             </DropdownMenuItem>
-            {/* Plans and invites: on phones the sidebar is hidden, so these are the way in */}
-            <DropdownMenuItem 
+            {/* Accounts, plans and invites: on phones the sidebar is hidden, so these are the way in */}
+            <DropdownMenuItem
+              className="cursor-pointer hover:bg-primary/10 hover:text-primary transition-colors focus:bg-primary/10 focus:text-primary"
+              onClick={() => router.push('/accounts')}
+            >
+              <Landmark className="mr-2 h-4 w-4" />
+              <span>{t('nav.accounts')}</span>
+            </DropdownMenuItem>
+            <DropdownMenuItem
               className="cursor-pointer hover:bg-primary/10 hover:text-primary transition-colors focus:bg-primary/10 focus:text-primary"
               onClick={() => router.push('/subscription')}
             >

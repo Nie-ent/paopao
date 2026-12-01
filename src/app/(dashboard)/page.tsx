@@ -13,6 +13,8 @@ import { getDashboardData } from "@/features/dashboard/actions"
 import { getPaydaySetting, setPayday } from "@/features/settings/actions"
 import { analyzeMonth, getMonthlyInsight, type MonthlyInsight } from "@/features/ai/insight"
 import { claimDynamicQuest, getActiveQuests } from "@/features/quests/actions"
+import { completeOnboarding } from "@/features/accounts/actions"
+import Link from "next/link"
 import { useLanguage } from "@/contexts/LanguageContext"
 import { useSingleFlight } from "@/hooks/use-single-flight"
 import { questText } from "@/lib/localized"
@@ -40,6 +42,8 @@ export default function DashboardOverview() {
   const [insight, setInsight] = useState<MonthlyInsight | null>(null)
   const [analysing, setAnalysing] = useState(false)
   const [questsOpen, setQuestsOpen] = useState(false)
+  // "Set real balances" prompt for people who haven't set accounts up; hidden at once when dismissed
+  const [balancesPromptHidden, setBalancesPromptHidden] = useState(false)
   const [activeQuests, setActiveQuests] = useState<Awaited<ReturnType<typeof getActiveQuests>>>(() => peek<Awaited<ReturnType<typeof getActiveQuests>>>(cacheKeys.quests) ?? [])
   const { run: runClaim, pendingKey: claimingId } = useSingleFlight()
   const questsToShow = openQuests(activeQuests)
@@ -51,6 +55,8 @@ export default function DashboardOverview() {
     // Wait for the saved language: before hydration ends it is always Thai
     if (!hydrated) return
     const key = cacheKeys.dashboard(timeframe, selectedMonth, selectedYear, locale)
+    // Show the cached numbers for this period at once (the cache is an external store), then refresh
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setDbData(peek(key) ?? null)
     loadCached(key, () => getDashboardData(timeframe, selectedMonth || undefined, selectedYear || undefined, locale))
       .then(setDbData)
@@ -85,6 +91,11 @@ export default function DashboardOverview() {
     if (!hydrated) return
     getMonthlyInsight(language).then(setInsight).catch(() => setInsight({ status: "none", period: "" }))
   }, [language, hydrated])
+
+  const dismissBalancesPrompt = () => {
+    setBalancesPromptHidden(true)
+    completeOnboarding().then(() => invalidateAll()).catch(() => {})
+  }
 
   const analyse = async () => {
     if (analysing) return
@@ -173,10 +184,24 @@ export default function DashboardOverview() {
             carryOver={timeframe === "MONTH" ? dbData.carryOver : null}
             income={stats.totalIncome} expense={stats.totalExpense}
             previous={timeframe === "MONTH" ? dbData.previous : null}
-            allowance={timeframe === "MONTH" ? dbData.allowance : null} period={period} t={t} />
+            allowance={timeframe === "MONTH" ? dbData.allowance : null}
+            accountsTotal={dbData.accounts?.setUp ? dbData.accounts.total : null} period={period} t={t} />
         </div>
         <InsightCard state={insight} analysing={analysing} onAnalyse={analyse} locale={locale} t={t} />
       </div>
+
+      {dbData.accounts && !dbData.accounts.setUp && !dbData.accounts.onboarded && !balancesPromptHidden && (
+        <div className="flex flex-col gap-3 rounded-2xl border border-primary/30 bg-primary/5 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <p className="font-semibold text-foreground">🏦 {t("accounts.prompt.title")}</p>
+            <p className="text-xs text-muted-foreground">{t("accounts.prompt.why")}</p>
+          </div>
+          <div className="flex shrink-0 gap-2">
+            <Link href="/accounts" className="rounded-xl bg-primary px-3 py-1.5 text-sm font-semibold text-primary-foreground hover:bg-primary/90">{t("accounts.prompt.go")}</Link>
+            <button onClick={dismissBalancesPrompt} className="rounded-xl border border-border px-3 py-1.5 text-sm text-muted-foreground hover:bg-muted">{t("accounts.prompt.later")}</button>
+          </div>
+        </div>
+      )}
 
       {paydayHint && (
         <div className="flex flex-col gap-3 rounded-2xl border border-primary/30 bg-primary/5 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">

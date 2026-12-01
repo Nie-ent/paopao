@@ -11,6 +11,7 @@ import { getDashboardData } from "@/features/dashboard/actions"
 import { getTransactions } from "@/features/transactions/actions"
 import { getReleaseNotes } from "@/features/releases/actions"
 import { getReferralInfo } from "@/features/referral/actions"
+import { getAccounts } from "@/features/accounts/actions"
 
 /**
  * The first screen of every dashboard page, loaded in parallel in one request. Server Actions
@@ -37,6 +38,7 @@ export async function getAppSnapshot(input: { month: number; year: number; local
     [cacheKeys.claims, getUserClaims],
     [cacheKeys.releases, getReleaseNotes],
     [cacheKeys.referral, getReferralInfo],
+    [cacheKeys.accounts, getAccounts],
     // Month 0 = the current pay cycle (the server knows the user's payday)
     [cacheKeys.dashboard("MONTH", 0, 0, locale), () => getDashboardData("MONTH", undefined, undefined, locale)],
     [cacheKeys.transactions(txQuery), () => getTransactions(txQuery)],

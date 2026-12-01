@@ -13,7 +13,7 @@ import {
   Cat,
   Gift,
   MessageSquare,
-  Crown, Receipt, Loader2 } from "lucide-react"
+  Crown, Receipt, Loader2, Landmark } from "lucide-react"
 import Link from "next/link"
 import { signOut } from "@/features/auth/actions"
 import { useLanguage } from "@/contexts/LanguageContext"
@@ -39,6 +39,11 @@ const items = [
     titleKey: "nav.transactions",
     url: "/transactions",
     icon: Wallet,
+  },
+  {
+    titleKey: "nav.accounts",
+    url: "/accounts",
+    icon: Landmark,
   },
   {
     titleKey: "nav.goals",
