@@ -1,7 +1,7 @@
 "use client"
 
 import React, { useEffect, useState } from "react"
-import { ArrowLeftRight, ArrowRight, ChevronDown, Plus, Scale, Star, Trash2 } from "lucide-react"
+import { ArrowLeftRight, ArrowRight, CalendarClock, ChevronDown, CreditCard, Plus, Scale, Star, Trash2 } from "lucide-react"
 import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
@@ -17,24 +17,29 @@ import {
 import { useLanguage } from "@/contexts/LanguageContext"
 import { useSingleFlight } from "@/hooks/use-single-flight"
 import { BANKS, isLiability, signedToEntered } from "@/lib/accounts"
+import { payFromAccount } from "@/lib/credit-cards"
 import { cacheKeys } from "@/lib/cache-keys"
 import { invalidateAll, load as loadCached, peek } from "@/lib/data-cache"
 import { cn } from "@/lib/utils"
 
 type Data = NonNullable<Awaited<ReturnType<typeof getAccounts>>>
 type Account = Data["accounts"][number]
+type CardInfo = Data["cards"][string]
+/** What the transfer form opens with; "จ่ายบัตร" prefills it to pay a card */
+type TransferPrefill = { title?: string; from?: string; to?: string; amount?: number; note?: string }
 
 /**
  * Accounts: the money in each bank account, cash, e-wallet and card, with the total. Tap an
  * account to set its real balance ("ยอดจริงตอนนี้"), rename it, make it the default or archive it.
- * Transfers between accounts and balance adjustments are listed below.
+ * Transfers between accounts and balance adjustments are listed below. A credit card also shows
+ * its spending this cycle, the last statement still to pay and the due date, with "จ่ายบัตร".
  */
 export default function AccountsPage() {
   const { t, language, locale } = useLanguage()
   const [data, setData] = useState<Data | null>(() => peek<Data | null>(cacheKeys.accounts) ?? null)
   const [adding, setAdding] = useState<AccountDraft | null>(null)
   const [openId, setOpenId] = useState<string | null>(null)
-  const [transferOpen, setTransferOpen] = useState(false)
+  const [transfer, setTransfer] = useState<TransferPrefill | null>(null)
   const [showArchived, setShowArchived] = useState(false)
   const [confirmMove, setConfirmMove] = useState<string | null>(null)
   const { run, pending, pendingKey } = useSingleFlight()
@@ -53,6 +58,23 @@ export default function AccountsPage() {
   const nameOf = (id: string | null) => data.accounts.find(a => a.id === id)?.name ?? "–"
   const bankName = (code: string | null) => { const b = BANKS.find(x => x.code === code); return b ? (language === "th" ? b.th : b.en) : null }
   const fmtDate = (d: Date | string) => new Date(d).toLocaleDateString(locale, { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Bangkok" })
+  const fmtDay = (d: Date | string) => new Date(d).toLocaleDateString(locale, { day: "numeric", month: "short", timeZone: "Asia/Bangkok" })
+  // "จ่ายบัตร": a transfer from the default bank account to the card, for what is left of the last statement
+  const payCard = (card: Account, info: CardInfo) => setTransfer({
+    title: t("cards.pay_title", { name: card.name }),
+    from: payFromAccount(live, card.id)?.id,
+    to: card.id,
+    amount: info.due > 0 ? info.due : undefined,
+    note: t("cards.pay"),
+  })
+  const row = (a: Account) => (
+    <div key={a.id}>
+      <AccountRow account={a} bank={bankName(a.bankCode)} onOpen={() => setOpenId(a.id)} t={t} />
+      {!a.archivedAt && data.cards[a.id] && (
+        <CardSummary info={data.cards[a.id]} fmtDay={fmtDay} onPay={() => payCard(a, data.cards[a.id])} onSetDays={() => setOpenId(a.id)} />
+      )}
+    </div>
+  )
 
   const saveNew = () => adding && run(async () => {
     const res = await createAccount(draftPayload(adding))
@@ -75,7 +97,7 @@ export default function AccountsPage() {
           <p className="text-muted-foreground">{t("accounts.subtitle")}</p>
         </div>
         <div className="flex gap-2">
-          <Button variant="outline" onClick={() => setTransferOpen(true)} className="bg-background/50"><ArrowLeftRight className="mr-2 h-4 w-4" /> {t("accounts.transfer")}</Button>
+          <Button variant="outline" onClick={() => setTransfer({})} className="bg-background/50"><ArrowLeftRight className="mr-2 h-4 w-4" /> {t("accounts.transfer")}</Button>
           <Button onClick={() => setAdding(emptyDraft())}><Plus className="mr-2 h-4 w-4" /> {t("accounts.add")}</Button>
         </div>
       </div>
@@ -87,7 +109,7 @@ export default function AccountsPage() {
       </section>
 
       <div className="divide-y divide-border/60 overflow-hidden rounded-2xl border border-border/60 bg-card">
-        {live.map(a => <AccountRow key={a.id} account={a} bank={bankName(a.bankCode)} onOpen={() => setOpenId(a.id)} t={t} />)}
+        {live.map(row)}
       </div>
       <p className="px-1 text-xs text-muted-foreground">{t("accounts.default_hint")}</p>
 
@@ -152,10 +174,13 @@ export default function AccountsPage() {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={transferOpen} onOpenChange={setTransferOpen}>
+      <Dialog open={!!transfer} onOpenChange={o => !o && setTransfer(null)}>
         <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-md">
-          <DialogHeader><DialogTitle>{t("accounts.transfer_title")}</DialogTitle></DialogHeader>
-          <TransferForm accounts={live} onSaved={() => { setTransferOpen(false); refresh() }} />
+          <DialogHeader><DialogTitle>{transfer?.title ?? t("accounts.transfer_title")}</DialogTitle></DialogHeader>
+          {transfer && (
+            <TransferForm key={JSON.stringify(transfer)} accounts={live} initialFrom={transfer.from} initialTo={transfer.to} initialAmount={transfer.amount}
+              initialNote={transfer.note} onSaved={() => { setTransfer(null); refresh() }} />
+          )}
         </DialogContent>
       </Dialog>
     </div>
@@ -185,11 +210,66 @@ function AccountRow({ account: a, bank, onOpen, t }: { account: Account; bank: s
   )
 }
 
+/**
+ * Under a credit card: spending this cycle, the last statement still to pay, the due date with the
+ * days left, and "จ่ายบัตร". Without statement/due days set, a link to set them.
+ */
+function CardSummary({ info, fmtDay, onPay, onSetDays }: { info: CardInfo; fmtDay: (d: Date | string) => string; onPay: () => void; onSetDays: () => void }) {
+  const { t } = useLanguage()
+  const urgent = info.due > 0 && info.daysLeft !== null && info.daysLeft <= 3
+  if (!info.cycle && !info.dueDate) {
+    return (
+      <div className="flex items-center justify-between gap-2 px-4 pb-3.5 pl-[4.25rem]">
+        <button type="button" onClick={onSetDays} className="text-left text-xs font-medium text-primary hover:underline">{t("cards.set_days")}</button>
+        {info.owed > 0 && <Button size="sm" variant="outline" onClick={onPay} className="shrink-0"><CreditCard className="mr-1.5 h-4 w-4" /> {t("cards.pay")}</Button>}
+      </div>
+    )
+  }
+  return (
+    <div className="space-y-3 px-4 pb-4 sm:pl-[4.25rem]">
+      {info.cycle && (
+        <div className="grid grid-cols-2 gap-2">
+          <div className="rounded-xl bg-muted/50 p-3">
+            <p className="text-xs text-muted-foreground">{t("cards.this_cycle")}</p>
+            <p className="mt-0.5 font-semibold tabular-nums text-foreground">{baht(info.spent ?? 0)}</p>
+            <p className="mt-0.5 truncate text-[11px] text-muted-foreground">{fmtDay(info.cycle.start)} – {fmtDay(info.cycle.statementDate)}</p>
+          </div>
+          <div className="rounded-xl bg-muted/50 p-3">
+            <p className="text-xs text-muted-foreground">{t("cards.last_statement")}</p>
+            <p className="mt-0.5 font-semibold tabular-nums text-foreground">{baht(info.statementOwed ?? 0)}</p>
+            <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
+              {(info.statementOwed ?? 0) > 0 && info.due === 0 ? t("cards.paid_full")
+                : (info.paid ?? 0) > 0 ? t("cards.left", { amount: baht(info.due) })
+                : fmtDay(info.cycle.lastStatementDate)}
+            </p>
+          </div>
+        </div>
+      )}
+      <div className="flex items-center justify-between gap-2">
+        {info.dueDate ? (
+          <span className={cn("flex min-w-0 items-center gap-1.5 text-sm", urgent ? "font-semibold text-destructive" : "text-muted-foreground")}>
+            <CalendarClock className="h-4 w-4 shrink-0" />
+            <span className="truncate">
+              {t("cards.due_on", { date: fmtDay(info.dueDate) })} · {info.daysLeft === 0 ? t("cards.due_today") : t("cards.days_left", { days: info.daysLeft ?? 0 })}
+            </span>
+          </span>
+        ) : (
+          <button type="button" onClick={onSetDays} className="text-left text-xs font-medium text-primary hover:underline">{t("cards.set_days")}</button>
+        )}
+        <Button size="sm" variant={info.due > 0 ? "default" : "outline"} onClick={onPay} className="shrink-0"><CreditCard className="mr-1.5 h-4 w-4" /> {t("cards.pay")}</Button>
+      </div>
+    </div>
+  )
+}
+
 function AccountDetail({ account: a, onChanged, onClose, fmtDate }: { account: Account; onChanged: () => Promise<unknown>; onClose: () => void; fmtDate: (d: Date | string) => string }) {
   const { t } = useLanguage()
   const owed = isLiability(a.kind)
   const [actual, setActual] = useState("")
-  const [draft, setDraft] = useState<AccountDraft>({ name: a.name, kind: a.kind, bankCode: a.bankCode ?? "", last4: a.last4 ?? "", balance: "" })
+  const [draft, setDraft] = useState<AccountDraft>({
+    name: a.name, kind: a.kind, bankCode: a.bankCode ?? "", last4: a.last4 ?? "", balance: "",
+    statementDay: a.statementDay ? String(a.statementDay) : "", dueDay: a.dueDay ? String(a.dueDay) : "",
+  })
   const { run, pendingKey } = useSingleFlight()
 
   const reconcile = (e: React.FormEvent) => {

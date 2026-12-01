@@ -645,6 +645,12 @@ model Account {
   openingDate    DateTime?
   position       Int         @default(0)
   archivedAt     DateTime?
+  /// CREDIT_CARD only: day of the month (1–31) the statement closes and payment is due; months
+  /// without that day use their last day (src/lib/credit-cards.ts)
+  statementDay   Int?
+  dueDay         Int?
+  /// Bangkok day (YYYY-MM-DD) the due-date reminder was last pushed, so a re-run cron doesn't push twice
+  dueRemindedOn  String?
 
   transactions   Transaction[]
   transfersOut   AccountTransfer[]   @relation("transferFrom")
