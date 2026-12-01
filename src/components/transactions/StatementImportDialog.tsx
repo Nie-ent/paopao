@@ -1,7 +1,7 @@
 "use client"
 
 import React, { useState, useRef } from "react"
-import { FileUp, Loader2, AlertTriangle } from "lucide-react"
+import { FileUp, AlertTriangle } from "lucide-react"
 import { toast } from "sonner"
 
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
@@ -10,6 +10,7 @@ import { Input } from "@/components/ui/input"
 import { Badge } from "@/components/ui/badge"
 import { useLanguage } from "@/contexts/LanguageContext"
 import { importStatementRows } from "@/features/transactions/actions"
+import { undoImport } from "@/features/data-reset/actions"
 import type { StatementPreviewRow } from "@/lib/statement"
 import { ImportError, runStatementImport, type ImportProgress } from "@/lib/statement-runner"
 import { StatementProgress } from "@/components/transactions/StatementProgress"
@@ -94,7 +95,20 @@ export function StatementImportDialog({ open, onOpenChange, onImported }: Props)
       toast.error(t("statement.error.FAILED"))
       return
     }
-    toast.success(t("statement.imported", { count: res.imported }), res.skipped ? { description: t("statement.skipped", { count: res.skipped }) } : undefined)
+    const batchId = res.batchId
+    toast.success(t("statement.imported", { count: res.imported }), {
+      description: res.skipped ? t("statement.skipped", { count: res.skipped }) : undefined,
+      // One tap undoes the whole import (also in settings > recent imports)
+      action: batchId ? {
+        label: t("statement.undo"),
+        onClick: async () => {
+          const undone = await undoImport(batchId).catch(() => null)
+          if (undone?.success) { toast.success(t("imports.undone", { count: undone.deleted })); onImported() }
+          else toast.error(t("common.something_wrong"))
+        },
+      } : undefined,
+      duration: batchId ? 10_000 : undefined,
+    })
     reset()
     onOpenChange(false)
     onImported()

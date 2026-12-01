@@ -1,6 +1,8 @@
 "use server"
 
+import { randomUUID } from "node:crypto"
 import prisma from "@/lib/db"
+import type { Prisma } from "@prisma/client"
 import { getCurrentUser } from "@/lib/current-user"
 import { bangkokDate, bangkokMonthRange, dayWithTimeOf } from "@/lib/dates"
 import { z } from "zod"
@@ -30,7 +32,7 @@ export async function getTransactions(options: {
   const skip = (page - 1) * limit
 
   // Define dynamic WHERE clause
-  const whereClause: any = { userId: prismaUser.id }
+  const whereClause: Prisma.TransactionWhereInput = { userId: prismaUser.id }
   if (type && type !== 'ALL') {
     whereClause.type = type
   }
@@ -46,7 +48,7 @@ export async function getTransactions(options: {
     whereClause.category = { name: filterCategoryId }
   }
 
-  let orderByClause: any = { date: 'desc' }
+  let orderByClause: Prisma.TransactionOrderByWithRelationInput = { date: 'desc' }
   if (sortBy === 'DATE_ASC') {
     orderByClause = { date: 'asc' }
   } else if (sortBy === 'CATEGORY') {
@@ -81,7 +83,7 @@ export async function getTransactions(options: {
   const formattedTransactions = transactions.map(t => ({
     ...t,
     categoryId: t.categoryId,
-    category: (t as any).category?.name || 'Other Expense'
+    category: t.category?.name || 'Other Expense'
   }))
 
   return {
@@ -208,7 +210,11 @@ const statementRowsSchema = z.array(z.object({
   reference: z.string().max(64).nullish(),
 })).min(1).max(1000)
 
-/** Saves the statement rows the user kept in the preview. Rows whose bank reference is already recorded are skipped. */
+/**
+ * Saves the statement rows the user kept in the preview. Rows whose bank reference is already
+ * recorded are skipped. Every row of one import shares an `importBatchId`, so the import can be
+ * undone as a whole (src/features/data-reset/actions.ts).
+ */
 export async function importStatementRows(input: unknown) {
   const user = await getCurrentUser()
   if (!user) return { success: false as const, error: 'Unauthorized' }
@@ -220,6 +226,7 @@ export async function importStatementRows(input: unknown) {
   const categoryId = (name: string, type: 'INCOME' | 'EXPENSE') =>
     (categories.find(c => c.name === name) ?? categories.find(c => c.name === FALLBACK_CATEGORY[type]))!.id
 
+  const importBatchId = randomUUID()
   const { count } = await prisma.transaction.createMany({
     data: parsed.data.map(row => ({
       userId: user.id,
@@ -229,9 +236,10 @@ export async function importStatementRows(input: unknown) {
       note: row.note,
       date: statementRowTimestamp(row),
       reference: normalizeReference(row.reference),
+      importBatchId,
     })),
     skipDuplicates: true, // unique (userId, reference)
   })
   await trackFeature("web_statement", { source: "web", userId: user.id })
-  return { success: true as const, imported: count, skipped: parsed.data.length - count }
+  return { success: true as const, imported: count, skipped: parsed.data.length - count, batchId: count ? importBatchId : null }
 }
