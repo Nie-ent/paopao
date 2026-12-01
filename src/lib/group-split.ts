@@ -148,6 +148,14 @@ export function parseSplitCommand(text: string): null | { kind: "receipt" } | { 
 
 export const isDebtsCommand = (text: string) => /^(ยอดค้าง|ใครค้าง|ทวง|ทวงเงิน|สรุปบิล.*|debts?)$/i.test(text.trim())
 /**
+ * "สรุปบิล ร้านส้มตำ", posted by the bill page when the bill is closed: the bill's title, or ""
+ * when typed alone. Null for anything else.
+ */
+export function parseBillSummaryCommand(text: string): string | null {
+  const m = text.trim().match(/^สรุปบิล(?:\s+([\s\S]*))?$/)
+  return m ? (m[1] ?? "").trim() : null
+}
+/**
  * What the bill page posts into the group, as the debtor, after they report paying there
  * ("โอนแล้ว ฿249 ให้ Nok · ร้านส้มตำ"). The bot answers with the matching card, but only for a
  * report it has on record, so typing it by hand does nothing.
