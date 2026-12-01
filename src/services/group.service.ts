@@ -17,10 +17,10 @@ import { verifySlipImage } from "@/lib/slip-verify"
 import { isProActive } from "@/lib/subscription"
 import { liffUrl } from "@/lib/site"
 import {
-  ARM_MS, GROUP_LIMITS, billTotals, debtsSettledBy, isDebtsCommand, isGroupHelpCommand, isPaymentAnnouncement, parseGroupAction, parseSplitCommand, type GroupAction,
+  ARM_MS, GROUP_LIMITS, billTotals, debtsSettledBy, isDebtsCommand, isGroupHelpCommand, isPaymentAnnouncement, parseBillSummaryCommand, parseGroupAction, parseSplitCommand, type GroupAction,
 } from "@/lib/group-split"
 import {
-  armedCard, billCard, claimCard, debtsCard, groupWelcomeCard, receiptLimitMessage, remindMessage, slipPaidCard, type DebtRow,
+  armedCard, billCard, billSummaryCard, claimCard, debtsCard, groupWelcomeCard, receiptLimitMessage, remindMessage, slipPaidCard, type DebtRow,
 } from "@/lib/group-cards"
 import { readReceipt, receiptLooksOff } from "@/services/receipt.service"
 import { trackFeature } from "@/lib/feature-events"
@@ -125,6 +125,8 @@ export async function handleGroupEvent(event: any) {
       await prisma.lineGroup.update({ where: { id: group.id }, data: { armedBy: userId, armedUntil: new Date(Date.now() + ARM_MS) } })
       return reply(event.replyToken, [armedCard()], "ส่งรูปใบเสร็จมาได้เลย 📸 (ภายใน 3 นาที)")
     }
+    const summaryTitle = parseBillSummaryCommand(text)
+    if (summaryTitle !== null) return replyBillSummary(group, summaryTitle, event.replyToken)
     if (isDebtsCommand(text)) return replyDebts(group, event.replyToken)
     if (isPaymentAnnouncement(text)) return announcePayments(group, userId, event.replyToken)
     if (isGroupHelpCommand(text)) return reply(event.replyToken, [groupWelcomeCard()], "พิมพ์ \"แยกบิล\" แล้วส่งรูปใบเสร็จ")
@@ -225,14 +227,43 @@ export async function debtRows(group: Group, debts: Awaited<ReturnType<typeof op
   for (const id of new Set(debts.flatMap(d => [d.debtorId, d.creditorId]))) names.set(id, await memberName(group, id))
   return debts.map(d => ({
     debtId: d.id, debtorName: names.get(d.debtorId)!, creditorName: names.get(d.creditorId)!, amount: d.amount, billTitle: d.bill.title, claimed: d.status === "CLAIMED",
+    url: billUrl(d.billId),
   }))
 }
 
+/** The bill page of the newest bill with money owed (debts come oldest first) */
+const latestBillUrl = (debts: { billId: string }[]) => billUrl(debts.at(-1)?.billId ?? "")
+
 async function replyDebts(group: Group, replyToken: string) {
   const debts = await openDebts(group.id)
-  const latestBill = debts.at(-1)?.billId
-  const card = debtsCard(await debtRows(group, debts), { url: latestBill ? billUrl(latestBill) : undefined })
+  const card = debtsCard(await debtRows(group, debts), { url: latestBillUrl(debts) })
   return reply(replyToken, [card], card.type === "text" ? card.text : "ดูยอดค้างในกลุ่ม")
+}
+
+/** How far back "สรุปบิล" looks for the bill that was just closed */
+const SUMMARY_WINDOW_MS = 2 * DAY_MS
+
+/**
+ * The bill page closed a bill and posted "สรุปบิล <title>": reply with that bill's summary (each
+ * person's amount, one button to pay on the bill page). Typed by hand, or when no recently closed
+ * bill matches, it falls back to everything owed in the group.
+ */
+async function replyBillSummary(group: Group, title: string, replyToken: string) {
+  const bill = title
+    ? await prisma.groupBill.findFirst({
+      where: { groupId: group.id, title, status: "CLOSED", closedAt: { gte: new Date(Date.now() - SUMMARY_WINDOW_MS) } },
+      include: { items: true, debts: { where: { status: { not: "CANCELLED" } }, orderBy: { amount: "desc" } } },
+      orderBy: { closedAt: "desc" },
+    })
+    : null
+  if (!bill) return replyDebts(group, replyToken)
+  const { total } = billTotals(bill.items, bill)
+  const rows = []
+  for (const d of bill.debts) {
+    rows.push({ debtorName: await memberName(group, d.debtorId), amount: d.amount, status: d.status as "OPEN" | "CLAIMED" | "PAID" })
+  }
+  const card = billSummaryCard({ title: bill.title, total, payerName: await memberName(group, bill.paidBy), rows, url: billUrl(bill.id) })
+  return reply(replyToken, [card], `สรุปบิล ${bill.title}: ${billUrl(bill.id)}`)
 }
 
 async function processRepaymentSlip(group: Group, userId: string, messageId: string, replyToken: string) {
@@ -264,7 +295,7 @@ async function processRepaymentSlip(group: Group, userId: string, messageId: str
   }
   if (settled.length === 0) {
     const owed = debts.reduce((s, d) => s + d.amount, 0)
-    return replyText(replyToken, `ได้รับสลิป ${baht(slip.amount)} แต่ไม่ตรงกับยอดค้าง (${baht(owed)}) 🤔\nถ้าจ่ายแล้วจริง พิมพ์ "ยอดค้าง" แล้วกด "จ่ายแล้ว" ให้เจ้าของเงินยืนยัน`)
+    return replyText(replyToken, `ได้รับสลิป ${baht(slip.amount)} แต่ไม่ตรงกับยอดค้าง (${baht(owed)}) 🤔\nถ้าจ่ายแล้วจริง แนบสลิปในหน้าบิลให้เจ้าของเงินยืนยัน 👉 ${latestBillUrl(debts)}`)
   }
 
   const { count } = await prisma.groupDebt.updateMany({
@@ -292,7 +323,7 @@ async function handleAction(group: Group, userId: string, replyToken: string, ac
     const rows = await debtRows(group, debts)
     await prisma.groupDebt.updateMany({ where: { id: { in: debts.map(d => d.id) } }, data: { lastRemindedAt: new Date() } })
     await trackFeature("group_remind", { source: "group", lineUserId: userId })
-    const message = remindMessage(debts.map((d, i) => ({ debtorId: d.debtorId, creditorName: rows[i].creditorName, amount: d.amount })))
+    const message = remindMessage(rows.map((r, i) => ({ debtorId: debts[i].debtorId, creditorName: r.creditorName, amount: r.amount, url: r.url })))
     return reply(replyToken, [message as messagingApi.Message], "ทวงยอดค้างในกลุ่ม")
   }
 
@@ -301,15 +332,17 @@ async function handleAction(group: Group, userId: string, replyToken: string, ac
   const debtorName = await memberName(group, debt.debtorId)
   const creditorName = await memberName(group, debt.creditorId)
 
+  // "จ่ายแล้ว" links on debts cards sent before paying moved to the bill page; still honoured
   if (action.kind === "paid") {
-    if (userId !== debt.debtorId) return replyText(replyToken, `ปุ่มนี้สำหรับ ${debtorName} 🙏`)
+    // Someone else's button: say nothing rather than answer in the group
+    if (userId !== debt.debtorId) return null
     if (debt.status !== "OPEN") return null
     await prisma.groupDebt.update({ where: { id: debt.id }, data: { status: "CLAIMED" } })
     await trackFeature("group_paid_claim", { source: "group", lineUserId: userId })
-    return reply(replyToken, [claimCard({ debtId: debt.id, debtorName, creditorName, amount: debt.amount })], `${debtorName} บอกว่าจ่ายแล้ว รอ ${creditorName} ยืนยัน`)
+    return reply(replyToken, [claimCard({ debtId: debt.id, debtorName, creditorName, amount: debt.amount, url: billUrl(debt.billId) })], `${debtorName} บอกว่าจ่ายแล้ว รอ ${creditorName} ยืนยัน`)
   }
 
-  if (userId !== debt.creditorId) return replyText(replyToken, `ปุ่มนี้สำหรับ ${creditorName} 🙏`)
+  if (userId !== debt.creditorId) return null
   if (action.kind === "confirm") {
     if (debt.status === "PAID" || debt.status === "CANCELLED") return null
     await prisma.groupDebt.update({ where: { id: debt.id }, data: { status: "PAID", paidAt: new Date() } })
@@ -363,7 +396,7 @@ async function announcePayments(group: Group, userId: string, replyToken: string
       const note = d.slipAmount != null
         ? `สลิป ${baht(d.slipAmount)} ไม่ตรงกับยอด ${baht(d.amount)} · ${creditorName} ตรวจแล้วกดยืนยัน`
         : d.slipPath ? `ตรวจสลิปกับธนาคารไม่ได้ตอนนี้ · ${creditorName} ดูสลิปแล้วกดยืนยัน` : undefined
-      messages.push(claimCard({ debtId: d.id, debtorName, creditorName, amount: d.amount, note, url: d.slipPath ? url : undefined }))
+      messages.push(claimCard({ debtId: d.id, debtorName, creditorName, amount: d.amount, note, url, hasSlip: !!d.slipPath }))
     }
   }
   return reply(replyToken, messages, `${debtorName} จ่ายแล้ว`)
@@ -397,8 +430,8 @@ export async function sendWeeklyGroupReminders(now = new Date(), maxGroups = 50)
     if (groupDebts.some(d => d.lastRemindedAt && now.getTime() - d.lastRemindedAt.getTime() < 6 * DAY_MS)) continue
     const group = groupDebts[0].group
     const rows = await debtRows(group, groupDebts)
-    const card = debtsCard(rows, { url: billUrl(groupDebts.at(-1)!.billId), title: "สรุปยอดค้างประจำสัปดาห์" })
-    const mention = remindMessage(groupDebts.map((d, i) => ({ debtorId: d.debtorId, creditorName: rows[i].creditorName, amount: d.amount })))
+    const card = debtsCard(rows, { url: latestBillUrl(groupDebts), title: "สรุปยอดค้างประจำสัปดาห์" })
+    const mention = remindMessage(rows.map((r, i) => ({ debtorId: groupDebts[i].debtorId, creditorName: r.creditorName, amount: r.amount, url: r.url })))
     try {
       await lineClient.pushMessage({ to: group.lineGroupId, messages: [mention as messagingApi.Message, card] })
       await prisma.groupDebt.updateMany({ where: { id: { in: groupDebts.map(d => d.id) } }, data: { lastRemindedAt: now } })
