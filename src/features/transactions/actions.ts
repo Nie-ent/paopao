@@ -68,7 +68,8 @@ export async function getTransactions(options: {
       orderBy: orderByClause,
       skip,
       take: limit,
-      include: { category: true }
+      // Installment rows show "n/N" (src/lib/installments.ts)
+      include: { category: true, installmentPlan: { select: { months: true } } }
     }),
     prisma.transaction.count({
       where: whereClause

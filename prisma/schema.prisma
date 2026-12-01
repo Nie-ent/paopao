@@ -97,6 +97,8 @@ model User {
   accounts           Account[]
   accountTransfers   AccountTransfer[]
   accountAdjustments AccountAdjustment[]
+  /// Credit card installment plans (src/lib/installments.ts)
+  installmentPlans InstallmentPlan[]
   /// The account that transactions with no accountId belong to (LINE entries, statement imports…).
   /// Created lazily as "บัญชีหลัก" the first time account data is read (src/lib/accounts-db.ts).
   /// A plain id, not a relation, so User and Account don't reference each other.
@@ -159,10 +161,15 @@ model Transaction {
   account   Account?        @relation(fields: [accountId], references: [id], onDelete: SetNull)
   /// Rows saved by one statement import share this id, so that import can be undone as a whole
   importBatchId String?
+  /// One billed installment of a plan (src/lib/installments.ts): the plan, and which installment (1-based)
+  installmentPlanId String?
+  installmentPlan   InstallmentPlan? @relation(fields: [installmentPlanId], references: [id], onDelete: SetNull)
+  installmentNo     Int?
 
   createdAt DateTime        @default(now())
   updatedAt DateTime        @default(now()) @updatedAt
 
+  @@unique([installmentPlanId, installmentNo])
   @@unique([userId, reference])
   @@unique([userId, slipHash])
   @@index([userId, date])
@@ -656,8 +663,11 @@ model Account {
   dueDay         Int?
   /// Bangkok day (YYYY-MM-DD) the due-date reminder was last pushed, so a re-run cron doesn't push twice
   dueRemindedOn  String?
+  /// CREDIT_CARD only: the card's credit limit
+  creditLimit    Decimal?    @db.Decimal(12, 2)
 
   transactions   Transaction[]
+  installmentPlans InstallmentPlan[]
   transfersOut   AccountTransfer[]   @relation("transferFrom")
   transfersIn    AccountTransfer[]   @relation("transferTo")
   adjustments    AccountAdjustment[]
@@ -711,4 +721,45 @@ model AccountAdjustment {
 
   @@index([userId, date])
   @@index([accountId])
+}
+
+/// A purchase paid in monthly installments on a credit card (src/lib/installments.ts). Each billed
+/// installment is posted as a normal EXPENSE Transaction on the card (installmentPlanId +
+/// installmentNo), so it counts as spending once per installment. Posting is driven by postedCount
+/// only: an installment row the user deletes is never posted again.
+model InstallmentPlan {
+  id            String    @id @default(uuid())
+  userId        String
+  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  cardAccountId String
+  cardAccount   Account   @relation(fields: [cardAccountId], references: [id], onDelete: Cascade)
+  /// Encrypted (src/lib/field-crypto.ts)
+  name          String
+  /// The purchase price
+  principal     Decimal   @db.Decimal(12, 2)
+  /// Total interest and fees over the whole plan, spread over the installments
+  fee           Decimal   @default(0) @db.Decimal(12, 2)
+  /// 2–60
+  months        Int
+  purchaseDate  DateTime
+  /// The first installment's day (Bangkok midnight). On a card with a statement day only its month
+  /// counts: each installment is dated at that month's statement close (src/lib/installments.ts)
+  firstBilledOn DateTime
+  /// Category name the posted installments use (like RecurringBill.category)
+  category      String
+  /// Encrypted (src/lib/field-crypto.ts)
+  note          String?
+  /// Installments already posted as transactions
+  postedCount   Int       @default(0)
+  /// Fully posted, paid off, cancelled, or closed by "reset all data": nothing more is posted
+  closedAt      DateTime?
+
+  transactions  Transaction[]
+
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @default(now()) @updatedAt
+
+  @@index([userId])
+  @@index([cardAccountId])
+  @@index([closedAt])
 }

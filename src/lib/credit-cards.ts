@@ -131,3 +131,12 @@ export function payFromAccount<A extends { id: string; kind: string; isDefault?:
   const others = accounts.filter(a => a.id !== cardId && a.kind !== "CREDIT_CARD")
   return others.find(a => a.isDefault && a.kind === "BANK") ?? others.find(a => a.kind === "BANK") ?? others[0] ?? null
 }
+
+/**
+ * Credit still free on a card: the limit minus what is owed now minus installments not yet billed
+ * (the bank holds the whole plan against the limit). Negative when over the limit. Null without a limit.
+ */
+export function availableCredit(limit: number | null, owed: number, unbilledInstallments: number) {
+  if (limit == null) return null
+  return roundMoney(limit - Math.max(0, owed) - Math.max(0, unbilledInstallments)) + 0
+}
