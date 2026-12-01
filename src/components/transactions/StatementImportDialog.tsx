@@ -7,6 +7,7 @@ import { toast } from "sonner"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { Select } from "@/components/ui/select"
 import { Badge } from "@/components/ui/badge"
 import { useLanguage } from "@/contexts/LanguageContext"
 import { importStatementRows } from "@/features/transactions/actions"
@@ -16,12 +17,34 @@ import { ImportError, runStatementImport, type ImportProgress } from "@/lib/stat
 import { StatementProgress } from "@/components/transactions/StatementProgress"
 import { STATEMENT_ACCEPT, statementAccept, statementFileKind } from "@/lib/statement-file"
 
-type Props = { open: boolean; onOpenChange: (open: boolean) => void; onImported: () => void }
+type AccountOption = { id: string; name: string }
+type Props = {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  onImported: () => void
+  /** The user's live accounts; with more than one the dialog asks which account the rows go to */
+  accounts?: AccountOption[]
+  defaultAccountId?: string
+}
+
+/** The account picked last time, per browser (account ids are the user's own, so another user's never fit) */
+const LAST_ACCOUNT_KEY = "paopao:statement-import-account"
+function readLastAccount() {
+  try { return localStorage.getItem(LAST_ACCOUNT_KEY) } catch { return null }
+}
+function saveLastAccount(id: string) {
+  try { localStorage.setItem(LAST_ACCOUNT_KEY, id) } catch { /* private mode or storage blocked */ }
+}
 
 const KNOWN_ERRORS = ["TOO_LARGE", "UNSUPPORTED", "PASSWORD_REQUIRED", "WRONG_PASSWORD", "NO_ROWS", "AI_BUSY", "PRO_ONLY", "DAILY_LIMIT", "MONTHLY_LIMIT", "EXPIRED"]
 
-export function StatementImportDialog({ open, onOpenChange, onImported }: Props) {
+export function StatementImportDialog({ open, onOpenChange, onImported, accounts = [], defaultAccountId = "" }: Props) {
   const { t, tc, locale } = useLanguage()
+  // "" until the user picks: the last choice if it is still one of their accounts, else the default
+  const [pickedAccount, setPickedAccount] = useState("")
+  const remembered = pickedAccount || (typeof window === "undefined" ? null : readLastAccount())
+  const accountId = accounts.some(a => a.id === remembered) ? remembered! : defaultAccountId
+  const pickAccount = (id: string) => { setPickedAccount(id); saveLastAccount(id) }
   const [file, setFile] = useState<File | null>(null)
   const [password, setPassword] = useState("")
   const [needsPassword, setNeedsPassword] = useState(false)
@@ -90,7 +113,7 @@ export function StatementImportDialog({ open, onOpenChange, onImported }: Props)
     busyRef.current = true
     setBusy("importing")
     const chosen = rows.filter((_, i) => selected.has(i)).map(({ date, time, type, amount, category, note, reference }) => ({ date, time, type, amount, category, note, reference }))
-    const res = await importStatementRows(chosen).finally(() => { setBusy(null); busyRef.current = false })
+    const res = await importStatementRows(chosen, accounts.length > 1 ? accountId || null : null).finally(() => { setBusy(null); busyRef.current = false })
     if (!res.success) {
       toast.error(t("statement.error.FAILED"))
       return
@@ -168,6 +191,19 @@ export function StatementImportDialog({ open, onOpenChange, onImported }: Props)
                 {allSelected ? t("statement.select_none") : t("statement.select_all")}
               </Button>
             </div>
+            {accounts.length > 1 && (
+              <div className="flex flex-wrap items-center gap-2 text-sm">
+                <span className="font-medium">{t("statement.account")}</span>
+                <Select
+                  aria-label={t("statement.account")}
+                  className="h-9 min-w-0 flex-1 sm:flex-none sm:min-w-48"
+                  value={accountId}
+                  onValueChange={pickAccount}
+                  disabled={!!busy}
+                  options={accounts.map(a => ({ value: a.id, label: a.name }))}
+                />
+              </div>
+            )}
             <div className="flex-1 min-h-0 overflow-y-auto rounded-lg border border-border divide-y divide-border">
               {rows.map((row, i) => (
                 <label key={i} className={`flex items-start gap-3 p-3 cursor-pointer hover:bg-muted/40 ${selected.has(i) ? "" : "opacity-60"}`}>

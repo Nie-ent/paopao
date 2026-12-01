@@ -11,6 +11,9 @@ export const FEATURES = {
   line_pro_payment: { label: "จ่าย Pro ด้วยสลิป", group: "LINE" },
   line_entry_edit: { label: "แก้รายการที่บันทึกแล้ว (LINE)", group: "LINE" },
   line_entry_undo: { label: "ยกเลิกรายการที่บันทึกแล้ว (LINE)", group: "LINE" },
+  line_bank_alert: { label: "ส่งต่อแจ้งเตือนธนาคาร", group: "LINE" },
+  line_account_change: { label: "เปลี่ยนบัญชีของรายการ (LINE)", group: "LINE" },
+  line_reconcile: { label: "ปรับยอดตามแจ้งเตือนธนาคาร (LINE)", group: "LINE" },
   // Web / LIFF dashboard
   web_entry: { label: "เพิ่มรายการบนเว็บ", group: "เว็บ" },
   web_chat: { label: "แชท AI", group: "เว็บ" },

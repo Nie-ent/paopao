@@ -13,7 +13,7 @@ import { proPlanFor, verifySlipImage } from "@/lib/slip-verify";
 import { startProTrial } from "@/lib/trial";
 import { billReference, parseBillAnswer } from "@/lib/bills";
 import { siteUrl } from "@/lib/site";
-import { askAmountMessage, budgetTone, categoryLabel, categoryPickerMessage, confirmCard, duplicateCard, inviteCard, loginCard, welcomeCard, proActivatedCard, recordedCard, savedCategoryPickerMessage, summaryCard, summaryPickerCard, upsellCard } from "@/lib/line-cards";
+import { accountPickerMessage, alertDuplicateCard, askAmountMessage, budgetTone, categoryLabel, categoryPickerMessage, confirmCard, duplicateCard, inviteCard, loginCard, welcomeCard, proActivatedCard, recordedCard, savedCategoryPickerMessage, summaryCard, summaryPickerCard, upsellCard, type ReconcileOffer } from "@/lib/line-cards";
 import { normalizeAmountText, parseAmountOnly } from "@/lib/amount-text";
 import { AMOUNT_EDIT_TTL_MS, applyCaption, CAPTION_WINDOW_MS, canUndo, captionTarget, categoryChoices, decideEntryFlow, DRAFT_TTL_MS, editItem, encodeSavedAction, isCaptionText, parseDraftItems, parseEntryAction, parseSavedAction, typeForCategory, type DraftItem, type EntryAction, type SavedAction } from "@/lib/pending-entry";
 import { buildSummary, isSummaryRequest, parseSummaryAnswer, summaryRange, type SummaryPeriod } from "@/lib/summary";
@@ -23,6 +23,10 @@ import { consumeDailyUsage } from "@/lib/usage";
 import { isValidAmount } from "@/lib/money";
 import { ensureReferralCode, isInviteRequest, referralSummary } from "@/lib/referral";
 import { trackFeature } from "@/lib/feature-events";
+import { alertCategory, alertNote, alertReference, bankOfText, isTransferText, looksLikeBankAlert, parseBankAlert, type BankAlert } from "@/lib/bank-alerts";
+import { encodeReconcileAction, matchAccount, parseReconcileAction, type ReconcileAction } from "@/lib/bank-alerts/match";
+import { accountContext, balanceAsOf, findDuplicateMovement, reconcileAt } from "@/lib/bank-alerts/db";
+import { reconcileAdjustment } from "@/lib/accounts";
 
 /**
  * Prepares the user entry in the DB.
@@ -78,11 +82,15 @@ const imageQueue = new Map<string, BatchQueue>();
  * Handles incoming LINE Webhook events.
  */
 /** AI calls made while handling the event are attributed to its user (src/lib/ai-usage.ts). */
-export function handleLineEvent(event: any) {
+/** A LINE webhook event, read loosely: each field is checked where it is used */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type LineEvent = any;
+
+export function handleLineEvent(event: LineEvent) {
   return withAiUser(null, () => handleEvent(event));
 }
 
-async function handleEvent(event: any) {
+async function handleEvent(event: LineEvent) {
   // Groups and multi-person chats have their own features (bill splitting); never treat their chat as personal entries
   if (isGroupSource(event.source)) return handleGroupEvent(event);
   // Someone added PaoPao as a friend (or unblocked it): explain how to use it (a free reply)
@@ -105,6 +113,8 @@ async function handleEvent(event: any) {
     if (entryAction) return handleEntryAction(event.source.userId, event.replyToken, entryAction);
     const savedAction = parseSavedAction(event.postback.data);
     if (savedAction) return handleSavedAction(event.source.userId, event.replyToken, savedAction);
+    const reconcileAction = parseReconcileAction(event.postback.data);
+    if (reconcileAction) return handleReconcileAction(event.source.userId, event.replyToken, reconcileAction);
     return handleBillAnswer(event.source.userId, event.replyToken, event.postback.data);
   }
   if (event.type !== "message" || !event.message || !event.source.userId) {
@@ -112,7 +122,7 @@ async function handleEvent(event: any) {
   }
 
   const userId = event.source.userId;
-  const messageEvent = event as any;
+  const messageEvent: LineEvent = event;
   let actualReplyToken = messageEvent.replyToken;
 
   try {
@@ -131,7 +141,7 @@ async function handleEvent(event: any) {
     let captionReply: { caption: string; since: Date; wait: boolean } | null = null;
 
     if (messageEvent.message.type === "text") {
-      const textMessage = messageEvent.message as any;
+      const textMessage: LineEvent = messageEvent.message;
       const text = textMessage.text.trim().toLowerCase();
 
       // The user tapped "แก้ยอด" on a saved entry: a bare number now replaces that transaction's amount
@@ -204,6 +214,12 @@ async function handleEvent(event: any) {
           `🎉 เริ่มทดลองใช้ PaoPao Pro ฟรี ${TRIAL_DAYS} วันแล้ว ใช้ได้ถึง ${bkkDate(expiresAt)}`);
       }
 
+      // A bank notification copied from the bank's LINE account: recorded into the matching account,
+      // checked against what is already recorded, with a one-tap balance fix (src/lib/bank-alerts)
+      const receivedAt = new Date(Number(messageEvent.timestamp) || Date.now());
+      const bankAlert = await handleBankAlertText(user, actualReplyToken, textMessage.text, userCategories, receivedAt);
+      if (bankAlert.handled) return null;
+
       // "1,500", Thai digits and "1.5k" become plain numbers for the parser and the AI
       const cleanText = normalizeAmountText(textMessage.text.replace(/\n/g, ' '));
 
@@ -217,8 +233,11 @@ async function handleEvent(event: any) {
         if (captioned) return captioned;
       }
       // Simple single-item messages are parsed without AI; anything else goes to the LLM
-      const quick = await quickParseTransaction(cleanText.trim(), user.id);
-      if (quick) {
+      const quick = bankAlert.extracted ? null : await quickParseTransaction(cleanText.trim(), user.id);
+      if (bankAlert.extracted) {
+        // Looked like a bank alert but the AI read something else: use what it read
+        extractedDataArray.push(...bankAlert.extracted);
+      } else if (quick) {
         console.info("[line] parsed without AI:", quick.category, quick.amount);
         extractedDataArray.push(quick);
         await trackFeature("line_entry_quick", { source: "line", userId: user.id });
@@ -229,7 +248,7 @@ async function handleEvent(event: any) {
       }
     } 
     else if (messageEvent.message.type === "image") {
-      const imageMessage = messageEvent.message as any;
+      const imageMessage: LineEvent = messageEvent.message;
       // Download the image stream from LINE
       const stream = await lineBlobClient.getMessageContent(imageMessage.id);
       
@@ -305,6 +324,10 @@ async function handleEvent(event: any) {
         if (result.kind === "receiver_mismatch") { slipNotices.push(RECEIVER_MISMATCH_NOTICE); receiverMismatch = true; }
       }
 
+      // The user's side of each slip (sender's bank and account digits) picks the account; else the default
+      const { accounts } = await accountContext(user.id);
+      slips = slips.map(slip => ({ ...slip, accountId: matchAccount(accounts, { bank: slip.accountBank, digits: slip.accountDigits }) }));
+
       const { fresh, duplicates } = await splitDuplicateSlips(user.id, slips);
       if (slips.length > 0 && fresh.length === 0) {
         return reply(actualReplyToken, [duplicateCard(duplicates)], duplicateSlipMessage(duplicates));
@@ -349,8 +372,9 @@ async function handleEvent(event: any) {
     return recordAndReply(user.id, extractedDataArray, actualReplyToken, { duplicates: duplicateList, notices: slipNotices, duplicateNotice });
 
 
-  } catch (error: any) {
-    console.error("Error processing line event:", error);
+  } catch (caught) {
+    console.error("Error processing line event:", caught);
+    const error = caught as { message?: string; status?: number } | null;
 
     const errorMsg = error?.message?.toLowerCase() || "";
     if (error?.status === 429 || errorMsg.includes("429") || errorMsg.includes("quota") || errorMsg.includes("depleted") || errorMsg.includes("exhausted")) {
@@ -397,7 +421,16 @@ export async function replyText(replyToken: string, text: string) {
   }
 }
 
-type SlipTransaction = ExtractedTransaction & { reference?: string | null; slipHash?: string | null };
+type SlipTransaction = ExtractedTransaction & {
+  reference?: string | null;
+  slipHash?: string | null;
+  /** Matched account (null = the default account) */
+  accountId?: string | null;
+  /** ISO time it happened (bank alerts); absent = now */
+  date?: string | null;
+  /** Balance the bank alert showed after it */
+  balance?: number | null;
+};
 
 /**
  * Writes the entries and replies with the "recorded" card (budget share of income included).
@@ -440,6 +473,8 @@ async function recordAndReply(
             note: data.note,
             reference: data.reference ?? null,
             slipHash: data.slipHash ?? null,
+            accountId: data.accountId ?? null,
+            ...(data.date ? { date: new Date(data.date) } : {}),
           },
           select: { id: true },
         });
@@ -476,13 +511,20 @@ async function recordAndReply(
     }
 
     const colorOf = (name: string) => categories.find(c => c.name.toLowerCase() === name.toLowerCase())?.color ?? null;
+    // Accounts: shown (and changeable) once the user has more than one
+    const ctx = await accountContext(userId);
+    const many = ctx.accounts.length > 1;
+    const reconcile = await reconcileOffer(userId, ctx, savedItems);
+    if (reconcile) statusText += `\n\nธนาคารแจ้งยอดคงเหลือ ${bahtText(reconcile.balance)} ปรับยอด ${reconcile.accountName} ได้จากการ์ดนี้`;
     const card = recordedCard({
-      items: items.map(d => ({ type: d.type, amount: d.amount, category: d.category, categoryColor: colorOf(d.category), note: d.note })),
+      items: items.map(d => ({ type: d.type, amount: d.amount, category: d.category, categoryColor: colorOf(d.category), note: d.note, account: many ? ctx.accountOf(d.accountId)?.name : null })),
       dashboardUrl: appUrl("/"),
       budgetRatio,
       duplicates: duplicateList,
       notices: slipNotices,
       savedIds: extras.editable ? savedIds : undefined,
+      canChangeAccount: many,
+      reconcile,
     });
     return reply(replyToken, [card], statusText);
 }
@@ -686,6 +728,9 @@ async function addToDraft(userId: string, entries: SlipTransaction[], notices: s
   const fresh: DraftItem[] = entries.map(e => ({
     type: e.type, amount: e.amount, category: e.category, note: e.note || null,
     reference: e.reference ?? null, slipHash: e.slipHash ?? null,
+    ...(e.accountId ? { accountId: e.accountId } : {}),
+    ...(e.date ? { date: e.date } : {}),
+    ...(e.balance != null ? { balance: e.balance } : {}),
   }));
   try {
     const existing = await openDraft(userId);
@@ -734,7 +779,9 @@ async function captionSlip(userId: string, replyToken: string, caption: string, 
 async function replyDraft(replyToken: string, userId: string, draftId: string, items: DraftItem[], notices: string[], lead?: string) {
   const categories = await prisma.category.findMany({ where: { OR: [{ userId: null }, { userId }] }, select: { name: true, color: true } });
   const colorOf = (name: string) => categories.find(c => c.name.toLowerCase() === name.toLowerCase())?.color ?? null;
-  const card = confirmCard({ draftId, items: items.map(i => ({ ...i, categoryColor: colorOf(i.category) })), notices });
+  const ctx = await accountContext(userId);
+  const accountName = (i: DraftItem) => (ctx.accounts.length > 1 ? ctx.accountOf(i.accountId)?.name ?? null : null);
+  const card = confirmCard({ draftId, items: items.map(i => ({ ...i, categoryColor: colorOf(i.category), accountName: accountName(i) })), notices });
   const fallback = `ตรวจสอบก่อนบันทึก:\n` + items.map((d, i) => `${i + 1}. ${d.type === "INCOME" ? "+" : "−"}${bahtText(d.amount)} ${categoryLabel(d.category)}${d.note ? ` (${d.note})` : ""}`).join("\n") +
     `\n\nแตะ "ยืนยันบันทึก" บนการ์ดเพื่อบันทึกครับ`;
   return reply(replyToken, lead ? [{ type: "text", text: lead }, card] : [card], lead ? `${lead}\n\n${fallback}` : fallback);
@@ -797,7 +844,7 @@ async function handleEntryAction(lineUserId: string, replyToken: string, action:
 
 const SAVED_GONE = "ไม่พบรายการนี้แล้ว อาจถูกยกเลิกหรือลบไปแล้วครับ";
 
-const savedSelect = { id: true, type: true, amount: true, note: true, reference: true, slipHash: true, createdAt: true, category: { select: { name: true, color: true } } } as const;
+const savedSelect = { id: true, type: true, amount: true, note: true, reference: true, slipHash: true, accountId: true, createdAt: true, category: { select: { name: true, color: true } } } as const;
 
 /** The card's transactions that still exist and belong to this user, in the card's order */
 async function savedTransactions(userId: string, ids: string[]) {
@@ -816,8 +863,10 @@ const findCategory = (userId: string, name: string) =>
 async function replySaved(userId: string, replyToken: string, ids: string[], lead?: string) {
   const rows = await savedTransactions(userId, ids);
   if (rows.length === 0) return replyText(replyToken, SAVED_GONE);
-  const items = rows.map(r => ({ type: r.type as DraftItem["type"], amount: r.amount, category: r.category.name, categoryColor: r.category.color, note: r.note }));
-  const card = recordedCard({ items, dashboardUrl: appUrl("/"), savedIds: rows.map(r => r.id) });
+  const ctx = await accountContext(userId);
+  const many = ctx.accounts.length > 1;
+  const items = rows.map(r => ({ type: r.type as DraftItem["type"], amount: r.amount, category: r.category.name, categoryColor: r.category.color, note: r.note, account: many ? ctx.accountOf(r.accountId)?.name : null }));
+  const card = recordedCard({ items, dashboardUrl: appUrl("/"), savedIds: rows.map(r => r.id), canChangeAccount: many });
   const fallback = recordedText(items);
   return reply(replyToken, lead ? [{ type: "text", text: lead }, card] : [card], lead ? `${lead}\n\n${fallback}` : fallback);
 }
@@ -863,6 +912,23 @@ async function handleSavedAction(lineUserId: string, replyToken: string, action:
   const user = await prisma.user.findUnique({ where: { lineId: lineUserId }, select: { id: true } });
   if (!user) return replyText(replyToken, SAVED_GONE);
   const rows = await savedTransactions(user.id, action.ids);
+
+  if (action.action === "pickAccount" || action.action === "setAccount") {
+    if (rows.length === 0) return replyText(replyToken, SAVED_GONE);
+    const ctx = await accountContext(user.id);
+    if (action.action === "pickAccount") {
+      if (ctx.accounts.length < 2) return replyText(replyToken, `ตอนนี้มีบัญชีเดียวครับ เพิ่มบัญชีได้ที่ ${appUrl("/accounts")}`);
+      const message = accountPickerMessage(rows.map(r => r.id), ctx.accounts, rows[0].accountId ?? ctx.defaultAccountId);
+      return reply(replyToken, [message], message.text);
+    }
+    // Only one of the user's own live accounts
+    const account = ctx.accounts.find(a => a.id === action.accountId);
+    if (!account) return replyText(replyToken, "ไม่พบบัญชีนี้แล้ว อาจถูกเก็บหรือลบไปแล้วครับ");
+    const { count } = await prisma.transaction.updateMany({ where: { id: { in: rows.map(r => r.id) }, userId: user.id }, data: { accountId: account.id } });
+    if (count === 0) return replyText(replyToken, SAVED_GONE);
+    await trackFeature("line_account_change", { source: "line", userId: user.id });
+    return replySaved(user.id, replyToken, action.ids, `ย้ายไปบัญชี ${account.name} แล้วครับ ✓`);
+  }
 
   if (action.action === "undo") {
     if (rows.length === 0) return replyText(replyToken, "ยกเลิกไปแล้วครับ ไม่มีรายการให้ลบ 👌");
@@ -911,4 +977,122 @@ async function handleSavedAction(lineUserId: string, replyToken: string, action:
   if (count === 0) return replyText(replyToken, SAVED_GONE);
   await trackFeature("line_entry_edit", { source: "line", userId: user.id });
   return replySaved(user.id, replyToken, action.ids);
+}
+
+// ---------- accounts in LINE: bank alerts and "ปรับยอด" ----------
+
+type AccountCtx = Awaited<ReturnType<typeof accountContext>>;
+
+/** Whole seconds, so the "ปรับยอด" postback (which carries seconds) covers the entry itself */
+const toSecond = (d: Date) => new Date(Math.floor(d.getTime() / 1000) * 1000);
+
+/**
+ * The one-tap "ปรับยอด <account> เป็น ฿X" for the first saved bank alert that showed a balance the
+ * account doesn't have at the alert's time. None for credit cards: their alerts show the credit
+ * left, not what is owed.
+ */
+async function reconcileOffer(userId: string, ctx: AccountCtx, items: SlipTransaction[]): Promise<ReconcileOffer | null> {
+  const item = items.find(i => i.balance != null);
+  if (!item || item.balance == null) return null;
+  const account = ctx.accountOf(item.accountId);
+  if (!account || account.kind === "CREDIT_CARD") return null;
+  const at = toSecond(item.date ? new Date(item.date) : new Date());
+  const current = await balanceAsOf(prisma, userId, account, ctx.defaultAccountId, at);
+  if (current === null || reconcileAdjustment(current, item.balance) === null) return null;
+  return { accountName: account.name, balance: item.balance, data: encodeReconcileAction({ accountId: account.id, balance: item.balance, at }) };
+}
+
+type AlertHandling = { handled: true } | { handled: false; extracted?: SlipTransaction[] };
+
+/**
+ * A pasted bank notification. Rules read the common Thai formats; text that only looks like one is
+ * read by the AI. The entry goes to the account whose digits match (else the default account),
+ * is skipped when it is already recorded (same bank reference or the same pasted alert, or the
+ * same amount and direction within minutes), and is saved first with undo (or shown to confirm,
+ * as decideEntryFlow says). Returns handled: false for anything that isn't a single alert, with
+ * what the AI read when it was asked, so the message isn't read twice.
+ */
+async function handleBankAlertText(user: User, replyToken: string, raw: string, userCategories: string[], receivedAt: Date): Promise<AlertHandling> {
+  let alert: BankAlert | null = parseBankAlert(raw, receivedAt);
+  let ai: ExtractedTransaction | null = null;
+  if (!alert) {
+    if (!looksLikeBankAlert(raw)) return { handled: false };
+    const extracted = (await extractTransactionsFromText(normalizeAmountText(raw.replace(/\n/g, " ")), userCategories)).filter(d => d && isValidAmount(d.amount));
+    if (extracted.length !== 1) return { handled: false, extracted };
+    ai = extracted[0];
+    alert = {
+      format: "ai",
+      bank: ai.accountBank || bankOfText(raw),
+      direction: ai.type === "INCOME" ? "IN" : "OUT",
+      amount: ai.amount,
+      at: null,
+      accountDigits: ai.accountDigits || null,
+      counterparty: null,
+      balance: typeof ai.balanceAfter === "number" && Number.isFinite(ai.balanceAfter) ? ai.balanceAfter : null,
+      reference: ai.referenceNo || null,
+    };
+  }
+  await trackFeature("line_bank_alert", { source: "line", userId: user.id });
+  console.info("[line] bank alert:", alert.format, alert.bank ?? "-", alert.direction);
+
+  const ctx = await accountContext(user.id);
+  const matched = matchAccount(ctx.accounts, { bank: alert.bank, digits: alert.accountDigits });
+  const accountId = matched ?? ctx.defaultAccountId;
+  const at = toSecond(alert.at ?? receivedAt);
+  const type = alert.direction === "IN" ? "INCOME" as const : "EXPENSE" as const;
+  // The bank's reference, or one made from the text so pasting the same alert twice is caught
+  const reference = normalizeReference(alert.reference) ?? alertReference(raw);
+
+  const byReference = await prisma.transaction.findFirst({ where: { userId: user.id, reference }, select: { id: true, date: true, amount: true, type: true, accountId: true } });
+  const duplicate = byReference ?? await findDuplicateMovement(user.id, { type, amount: alert.amount, at, accountId, defaultAccountId: ctx.defaultAccountId });
+  if (duplicate) {
+    // Recorded before without an account (typed, or a slip that matched none): the alert says which
+    let movedTo: string | null = null;
+    if (!duplicate.accountId && matched && matched !== ctx.defaultAccountId) {
+      const { count } = await prisma.transaction.updateMany({ where: { id: duplicate.id, userId: user.id, accountId: null }, data: { accountId: matched } });
+      if (count) movedTo = ctx.accountOf(matched)?.name ?? null;
+    }
+    const reconcile = await reconcileOffer(user.id, ctx, [{ type, amount: alert.amount, category: "", note: "", accountId, date: at.toISOString(), balance: alert.balance }]);
+    const accountName = ctx.accounts.length > 1 ? ctx.accountOf(movedTo ? matched : duplicate.accountId)?.name : null;
+    const card = alertDuplicateCard({ type, amount: alert.amount, recordedAt: duplicate.date, accountName, movedTo, reconcile, dashboardUrl: appUrl("/") });
+    await reply(replyToken, [card], `รายการนี้บันทึกไว้แล้ว จึงไม่บันทึกซ้ำครับ (${bahtText(alert.amount)})${reconcile ? `\nธนาคารแจ้งยอดคงเหลือ ${bahtText(reconcile.balance)}` : ""}`);
+    return { handled: true };
+  }
+
+  const isTransfer = isTransferText(raw);
+  let category = ai?.category || alertCategory(alert, isTransfer);
+  const note = ai?.note || alertNote(alert, isTransfer);
+  if (!ai && alert.counterparty) {
+    const byKeyword = classifyByKeywords(alert.counterparty);
+    if (byKeyword && byKeyword.type === type) category = byKeyword.category;
+  }
+  const item: SlipTransaction = {
+    type, amount: alert.amount, category, note, reference,
+    accountId: matched === ctx.defaultAccountId ? null : matched,
+    date: at.toISOString(),
+    balance: alert.balance,
+  };
+
+  const flow = decideEntryFlow({ confirmBeforeSave: !!user.confirmBeforeSave, itemCount: 1, duplicates: 0, receiverMismatch: false, uncertain: ai?.uncertain === true });
+  if (flow === "save") {
+    await recordAndReply(user.id, [item], replyToken, { editable: true });
+    return { handled: true };
+  }
+  const draft = await addToDraft(user.id, [item], []);
+  if (draft) await replyDraft(replyToken, user.id, draft.id, draft.items, draft.notices);
+  else await recordAndReply(user.id, [item], replyToken);
+  return { handled: true };
+}
+
+/** "ปรับยอด <account> เป็น ฿X": the account (the tapping user's own) is set to the alert's balance */
+async function handleReconcileAction(lineUserId: string, replyToken: string, action: ReconcileAction) {
+  const user = await prisma.user.findUnique({ where: { lineId: lineUserId }, select: { id: true } });
+  if (!user) return replyText(replyToken, "ไม่พบบัญชีนี้แล้วครับ");
+  const result = await reconcileAt(user.id, action.accountId, action.balance, action.at);
+  if (result.status === "not_found") return replyText(replyToken, "ไม่พบบัญชีนี้แล้ว อาจถูกเก็บหรือลบไปแล้วครับ");
+  if (result.status === "already") return replyText(replyToken, `ยอด${result.accountName}ตรงกับธนาคารแล้วครับ ✓`);
+  if (result.status === "before_opening") return replyText(replyToken, `แจ้งเตือนนี้เก่ากว่าวันที่เริ่มนับของ${result.accountName} จึงปรับยอดจากแจ้งเตือนนี้ไม่ได้ ปรับได้ที่หน้าบัญชี: ${appUrl("/accounts")}`);
+  await trackFeature("line_reconcile", { source: "line", userId: user.id });
+  const diff = `${result.diff > 0 ? "+" : "−"}${bahtText(Math.abs(result.diff))}`;
+  return replyText(replyToken, `ปรับยอด${result.accountName}เป็น ${bahtText(action.balance)} แล้วครับ ✓\nบันทึกเป็นรายการปรับยอด ${diff} (ไม่นับเป็นรายรับหรือรายจ่าย)`);
 }
