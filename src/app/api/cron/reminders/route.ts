@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import type { messagingApi } from "@line/bot-sdk";
 import prisma from "@/lib/db";
 import { lineClient } from "@/config/line";
 import { isAuthorizedCron } from "@/lib/cron-auth";
@@ -7,6 +8,11 @@ import { trackedGoalAmount } from "@/lib/goal-progress";
 import { bangkokDayKey } from "@/lib/dates";
 import { buildBillQuestion, isBillDue } from "@/lib/bills";
 import { appLink } from "@/lib/site";
+import { isProActive } from "@/lib/subscription";
+import { loadAccounts } from "@/lib/accounts-db";
+import { loadCardStatuses } from "@/lib/credit-cards-db";
+import { DUE_REMINDER_DAYS, needsDueReminder, nextDueDate } from "@/lib/credit-cards";
+import { cardDueReminder } from "@/lib/card-reminder";
 
 // This endpoint is triggered by Vercel Cron every morning at 7:00 AM BKK (0 0 * * *)
 export async function GET(req: Request) {
@@ -58,7 +64,7 @@ export async function GET(req: Request) {
     for (const user of usersWithExpiredGoals) {
       if (!user.lineId || user.lineId === "demo" || user.lineId === "demo_line_id") continue;
 
-      const evalContents: any[] = [];
+      const evalContents: messagingApi.FlexComponent[] = [];
 
       for (const goal of user.goals) {
         let isSuccess = false;
@@ -148,7 +154,7 @@ export async function GET(req: Request) {
         try {
           await lineClient.pushMessage({
             to: user.lineId,
-            messages: [evalFlexMessage as any]
+            messages: [evalFlexMessage as messagingApi.Message]
           });
           sentCount++;
         } catch (err) {
@@ -187,7 +193,7 @@ export async function GET(req: Request) {
       for (const user of usersWithDueTasks) {
       if (!user.lineId || user.lineId === "demo" || user.lineId === "demo_line_id") continue;
 
-      const flexContents = user.goals.map((task, index) => {
+      const flexContents = user.goals.map((task) => {
         let timeStr = "ไม่ระบุเวลา";
         if (task.deadline && !isNaN(task.deadline.getTime())) {
           timeStr = task.deadline.toLocaleTimeString('en-GB', { timeZone: 'Asia/Bangkok', hour: '2-digit', minute: '2-digit' }) + ' น.';
@@ -273,7 +279,7 @@ export async function GET(req: Request) {
       try {
         await lineClient.pushMessage({
           to: user.lineId,
-          messages: [flexMessage as any]
+          messages: [flexMessage as messagingApi.Message]
         });
         sentCount++;
       } catch (err) {
@@ -310,10 +316,64 @@ export async function GET(req: Request) {
       await prisma.recurringBill.updateMany({ where: { id: { in: due.map(b => b.id) } }, data: { lastAskedOn: today } });
     }
 
-    return NextResponse.json({ success: true, count: sentCount + billMessages, billMessages }, { status: 200 });
+    // ============================================
+    // 4. CREDIT CARDS DUE IN 3 DAYS OR TODAY (Pro): one message per user, only while money is due
+    // ============================================
+    const cardMessages = await remindCardDues(now);
+
+    return NextResponse.json({ success: true, count: sentCount + billMessages + cardMessages, billMessages, cardMessages }, { status: 200 });
 
   } catch (error) {
     console.error("Cron Reminder Error:", error);
     return NextResponse.json({ error: "Internal Server Error" }, { status: 500 });
   }
+}
+
+/**
+ * Pushes one LINE message per active Pro user whose credit cards are due in 3 days or today and
+ * still owe on the last statement (src/lib/credit-cards.ts). Each card records the Bangkok day it
+ * was reminded (Account.dueRemindedOn), so a re-run of this cron the same day doesn't push again.
+ * Balances are read only for users with a card due today or in 3 days. Returns the messages sent.
+ */
+async function remindCardDues(now: Date) {
+  const today = bangkokDayKey(now);
+  const cardWhere = { kind: "CREDIT_CARD" as const, archivedAt: null, dueDay: { not: null } };
+  const owners = await prisma.user.findMany({
+    where: {
+      lineId: { notIn: ["", "demo", "demo_line_id"] },
+      subscriptionTier: { not: "FREE" },
+      proExpiresAt: { gt: now },
+      accounts: { some: cardWhere },
+    },
+    select: {
+      id: true, lineId: true, defaultAccountId: true, subscriptionTier: true, proExpiresAt: true,
+      accounts: { where: cardWhere, select: { id: true, dueDay: true, dueRemindedOn: true } },
+    },
+  });
+  let sent = 0;
+  for (const owner of owners) {
+    if (!isProActive(owner, now)) continue;
+    const dueSoon = owner.accounts.filter(c =>
+      c.dueDay !== null && c.dueRemindedOn !== today && (DUE_REMINDER_DAYS as readonly number[]).includes(nextDueDate(c.dueDay, now).daysLeft));
+    if (dueSoon.length === 0) continue;
+    try {
+      const { accounts, defaultAccountId } = await loadAccounts(owner);
+      const ids = new Set(dueSoon.map(c => c.id));
+      const cards = accounts.filter(a => ids.has(a.id));
+      const statuses = await loadCardStatuses(owner.id, cards, defaultAccountId, now);
+      const due = cards.flatMap(c => {
+        const s = statuses.get(c.id);
+        return s && s.dueDate && s.daysLeft !== null && needsDueReminder(s)
+          ? [{ id: c.id, name: c.name, due: s.due, dueDate: s.dueDate, daysLeft: s.daysLeft }]
+          : [];
+      });
+      if (due.length === 0) continue;
+      await lineClient.pushMessage({ to: owner.lineId, messages: [cardDueReminder(due, appLink("/accounts"))] });
+      sent++;
+      await prisma.account.updateMany({ where: { userId: owner.id, id: { in: due.map(c => c.id) } }, data: { dueRemindedOn: today } });
+    } catch (err) {
+      console.error(`Failed to push card due reminder to user ${owner.id}:`, err);
+    }
+  }
+  return sent;
 }

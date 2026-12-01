@@ -127,7 +127,7 @@ export async function resetDemoData(now = new Date()) {
   const [bank, cash, card] = await Promise.all([
     prisma.account.create({ data: { userId: user.id, name: "KBank เงินเดือน", kind: "BANK", bankCode: "KBANK", last4: "4821", openingBalance: 25000, openingDate: historyStart, position: 0 } }),
     prisma.account.create({ data: { userId: user.id, name: "เงินสด", kind: "CASH", openingBalance: 800, openingDate: historyStart, position: 1 } }),
-    prisma.account.create({ data: { userId: user.id, name: "บัตรเครดิต KTC", kind: "CREDIT_CARD", last4: "9012", openingBalance: 0, openingDate: historyStart, position: 2 } }),
+    prisma.account.create({ data: { userId: user.id, name: "บัตรเครดิต KTC", kind: "CREDIT_CARD", last4: "9012", statementDay: 25, dueDay: 15, openingBalance: 0, openingDate: historyStart, position: 2 } }),
   ])
   await prisma.user.update({ where: { id: user.id }, data: { defaultAccountId: bank.id, onboardedAt: historyStart } })
 

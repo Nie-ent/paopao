@@ -7,6 +7,7 @@ import { dayWithTimeOf } from "@/lib/dates"
 import { MAX_AMOUNT } from "@/lib/money"
 import { trackFeature } from "@/lib/feature-events"
 import { ensureDefaultAccount, loadAccounts } from "@/lib/accounts-db"
+import { loadCardStatuses } from "@/lib/credit-cards-db"
 import {
   ACCOUNT_KINDS, ACCOUNT_NAME_MAX, BANK_CODES, DEFAULT_ACCOUNT_NAME, MAX_ACCOUNTS,
   enteredToSigned, normalizeLast4, reconcileAdjustment,
@@ -19,15 +20,18 @@ export async function getAccounts() {
   const user = await getCurrentUser()
   if (!user) return null
   const data = await loadAccounts(user)
-  const [transfers, adjustments] = await Promise.all([
+  const [transfers, adjustments, cardStatuses] = await Promise.all([
     prisma.accountTransfer.findMany({ where: { userId: user.id }, orderBy: { date: "desc" }, take: RECENT_MOVES }),
     prisma.accountAdjustment.findMany({ where: { userId: user.id }, orderBy: { date: "desc" }, take: RECENT_MOVES }),
+    loadCardStatuses(user.id, data.accounts.filter(a => !a.archivedAt), data.defaultAccountId),
   ])
   const moves = [
     ...transfers.map(t => ({ kind: "TRANSFER" as const, id: t.id, date: t.date, amount: t.amount, note: t.note, fromAccountId: t.fromAccountId, toAccountId: t.toAccountId, accountId: null })),
     ...adjustments.map(a => ({ kind: "ADJUSTMENT" as const, id: a.id, date: a.date, amount: a.amount, note: a.note, fromAccountId: null, toAccountId: null, accountId: a.accountId })),
   ].sort((a, b) => b.date.getTime() - a.date.getTime()).slice(0, RECENT_MOVES)
-  return { ...data, onboarded: !!user.onboardedAt, moves }
+  // Credit cards: cycle, spending this cycle, last statement and due date (src/lib/credit-cards.ts)
+  const cards = Object.fromEntries(cardStatuses)
+  return { ...data, onboarded: !!user.onboardedAt, moves, cards }
 }
 
 const accountSchema = z.object({
@@ -35,6 +39,8 @@ const accountSchema = z.object({
   kind: z.enum(ACCOUNT_KINDS),
   bankCode: z.string().refine(c => BANK_CODES.includes(c)).nullish(),
   last4: z.string().max(30).nullish(),
+  statementDay: z.number().int().min(1).max(31).nullish(),
+  dueDay: z.number().int().min(1).max(31).nullish(),
 })
 /** Balance as the person reads it: for a card, the amount owed */
 const enteredBalance = z.number().finite().min(-MAX_AMOUNT).max(MAX_AMOUNT)
@@ -46,6 +52,9 @@ function accountData(input: z.infer<typeof accountSchema>) {
     // A bank code only means something for bank accounts and cards
     bankCode: input.kind === "BANK" || input.kind === "CREDIT_CARD" ? input.bankCode ?? null : null,
     last4: normalizeLast4(input.last4),
+    // Statement and due days only mean something for credit cards
+    statementDay: input.kind === "CREDIT_CARD" ? input.statementDay ?? null : null,
+    dueDay: input.kind === "CREDIT_CARD" ? input.dueDay ?? null : null,
   }
 }
 

@@ -15,15 +15,20 @@ export type AccountOption = { id: string; name: string; isDefault?: boolean }
 // YYYY-MM-DD in the viewer's local time
 const today = () => new Date().toLocaleDateString("en-CA")
 
-/** Moves money between two accounts (not income, not spending). Calls onSaved after a save. */
-export function TransferForm({ accounts, onSaved, initialFrom }: { accounts: AccountOption[]; onSaved: () => void; initialFrom?: string }) {
+/**
+ * Moves money between two accounts (not income, not spending). Calls onSaved after a save.
+ * initialTo / initialAmount / initialNote prefill it (paying a credit card: "จ่ายบัตร").
+ */
+export function TransferForm({ accounts, onSaved, initialFrom, initialTo, initialAmount, initialNote }: {
+  accounts: AccountOption[]; onSaved: () => void; initialFrom?: string; initialTo?: string; initialAmount?: number; initialNote?: string
+}) {
   const { t } = useLanguage()
   const first = initialFrom ?? accounts.find(a => a.isDefault)?.id ?? accounts[0]?.id ?? ""
   const [from, setFrom] = useState(first)
-  const [to, setTo] = useState(accounts.find(a => a.id !== first)?.id ?? "")
-  const [amount, setAmount] = useState("")
+  const [to, setTo] = useState(initialTo && initialTo !== first ? initialTo : accounts.find(a => a.id !== first)?.id ?? "")
+  const [amount, setAmount] = useState(initialAmount && initialAmount > 0 ? String(initialAmount) : "")
   const [date, setDate] = useState(today)
-  const [note, setNote] = useState("")
+  const [note, setNote] = useState(initialNote ?? "")
   const { run, pending } = useSingleFlight()
 
   if (accounts.length < 2) return <p className="rounded-xl bg-muted/50 p-4 text-sm text-muted-foreground">{t("accounts.need_two")}</p>
