@@ -24,6 +24,7 @@ export const ENCRYPTED_FIELDS: Record<string, { strings?: string[]; json?: strin
   AiInsight: { strings: ["headline", "report"] },
   AccountTransfer: { strings: ["note"] },
   AccountAdjustment: { strings: ["note"] },
+  InstallmentPlan: { strings: ["name", "note"] },
 }
 
 export const PREFIX = "enc:v1:"

@@ -13,6 +13,7 @@ import { loadAccounts } from "@/lib/accounts-db";
 import { loadCardStatuses } from "@/lib/credit-cards-db";
 import { DUE_REMINDER_DAYS, needsDueReminder, nextDueDate } from "@/lib/credit-cards";
 import { cardDueReminder } from "@/lib/card-reminder";
+import { postDueInstallments } from "@/lib/installments-db";
 
 // This endpoint is triggered by Vercel Cron every morning at 7:00 AM BKK (0 0 * * *)
 export async function GET(req: Request) {
@@ -317,11 +318,22 @@ export async function GET(req: Request) {
     }
 
     // ============================================
+    // 4a. INSTALLMENT PLANS: post every installment billed by today (all users, no push). Runs before
+    // the due reminders so card balances include them. Idempotent: driven by each plan's postedCount.
+    // ============================================
+    let installmentsPosted = 0;
+    try {
+      installmentsPosted = await postDueInstallments(undefined, now);
+    } catch (err) {
+      console.error("Failed to post installments:", err);
+    }
+
+    // ============================================
     // 4. CREDIT CARDS DUE IN 3 DAYS OR TODAY (Pro): one message per user, only while money is due
     // ============================================
     const cardMessages = await remindCardDues(now);
 
-    return NextResponse.json({ success: true, count: sentCount + billMessages + cardMessages, billMessages, cardMessages }, { status: 200 });
+    return NextResponse.json({ success: true, count: sentCount + billMessages + cardMessages, billMessages, cardMessages, installmentsPosted }, { status: 200 });
 
   } catch (error) {
     console.error("Cron Reminder Error:", error);

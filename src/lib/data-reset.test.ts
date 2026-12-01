@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { RESET_CONFIRM_PHRASE, bangkokDayRange, isResetConfirmed, planReset, resetTransactionWhere, summarizeImportBatches, type ImportBatchGroup } from "./data-reset"
+import { RESET_CONFIRM_PHRASE, bangkokDayRange, isResetConfirmed, planReset, resetClosesInstallmentPlans, resetTransactionWhere, summarizeImportBatches, type ImportBatchGroup } from "./data-reset"
 
 const confirm = RESET_CONFIRM_PHRASE
 
@@ -77,6 +77,14 @@ describe("resetTransactionWhere", () => {
     expect(resetTransactionWhere("u1", { range: null, goals: false, recurringBills: false, categories: false })).toEqual({ userId: "u1" })
     const range = { gte: new Date(0), lt: new Date(1) }
     expect(resetTransactionWhere("u1", { range, goals: false, recurringBills: false, categories: false })).toEqual({ userId: "u1", date: range })
+  })
+})
+
+describe("resetClosesInstallmentPlans", () => {
+  it("closes plans only when all transactions are reset", () => {
+    const base = { goals: false, recurringBills: false, categories: false }
+    expect(resetClosesInstallmentPlans({ ...base, range: null })).toBe(true)
+    expect(resetClosesInstallmentPlans({ ...base, range: { gte: new Date(0), lt: new Date(1) } })).toBe(false)
   })
 })
 

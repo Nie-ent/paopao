@@ -82,6 +82,15 @@ export function resetTransactionWhere(userId: string, plan: ResetPlan) {
   return plan.range ? { userId, date: plan.range } : { userId }
 }
 
+/**
+ * Whether a reset closes the user's installment plans: only a reset of all transactions does (the
+ * plans' posted installments are gone, so continuing them would start mid-way). A date-range reset
+ * leaves plans running; installments it deleted are not posted again (src/lib/installments.ts).
+ */
+export function resetClosesInstallmentPlans(plan: ResetPlan) {
+  return plan.range === null
+}
+
 /** One row of `transaction.groupBy({ by: ["importBatchId", "type"] })` */
 export type ImportBatchGroup = {
   importBatchId: string | null

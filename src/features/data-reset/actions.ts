@@ -3,7 +3,7 @@
 import prisma from "@/lib/db"
 import { getCurrentUser } from "@/lib/current-user"
 import { DEMO_LINE_ID } from "@/lib/auth-user"
-import { planReset, resetTransactionWhere, summarizeImportBatches, type ImportBatchGroup, type ResetPlanError } from "@/lib/data-reset"
+import { planReset, resetClosesInstallmentPlans, resetTransactionWhere, summarizeImportBatches, type ImportBatchGroup, type ResetPlanError } from "@/lib/data-reset"
 import { logSecurityEvent } from "@/lib/security-log"
 import { trackFeature } from "@/lib/feature-events"
 import { bangkokDayKey } from "@/lib/dates"
@@ -41,13 +41,14 @@ export async function undoImport(batchId: unknown) {
 }
 
 export type ResetResult =
-  | { success: true; transactions: number; goals: number; recurringBills: number; categories: number; categoriesKept: number }
+  | { success: true; transactions: number; goals: number; recurringBills: number; categories: number; categoriesKept: number; installmentPlans: number }
   | { success: false; error: ResetPlanError | "UNAUTHORIZED" | "DEMO" | "FAILED" }
 
 /**
  * "ล้างข้อมูล": deletes the user's transactions (all, or a Bangkok date range) and, if asked, their
  * goals, recurring bills and own categories, in one database transaction. Always clears the LINE
  * draft (PendingEntry) and saved AI monthly analyses (AiInsight), which describe the old data.
+ * Resetting all transactions also closes the user's installment plans (nothing more is posted).
  * Never touches the plan/Pro, points, referrals, payday, LINE link, payments, quests or chat.
  */
 export async function resetData(input: unknown): Promise<ResetResult> {
@@ -73,15 +74,19 @@ export async function resetData(input: unknown): Promise<ResetResult> {
         categories = (await tx.category.deleteMany({ where: { userId, transactions: { none: {} } } })).count
         categoriesKept = await tx.category.count({ where: { userId } })
       }
+      // Resetting all transactions also closes installment plans, so they don't keep posting into the fresh start
+      const installmentPlans = resetClosesInstallmentPlans(plan)
+        ? (await tx.installmentPlan.updateMany({ where: { userId, closedAt: null }, data: { closedAt: new Date() } })).count
+        : 0
       await tx.pendingEntry.deleteMany({ where: { userId } })
       await tx.aiInsight.deleteMany({ where: { userId } })
-      return { transactions: transactions.count, goals, recurringBills, categories, categoriesKept }
+      return { transactions: transactions.count, goals, recurringBills, categories, categoriesKept, installmentPlans }
     }, { maxWait: 10_000, timeout: 60_000 })
 
     const scope = plan.range ? `ช่วง ${bangkokDayKey(plan.range.gte)} ถึง ${bangkokDayKey(new Date(plan.range.lt.getTime() - 1))}` : "ทั้งหมด"
     await logSecurityEvent("user_data_reset", {
       userId,
-      detail: `${scope}: รายการ ${result.transactions}, เป้าหมาย ${result.goals}, บิลประจำ ${result.recurringBills}, หมวด ${result.categories}`,
+      detail: `${scope}: รายการ ${result.transactions}, เป้าหมาย ${result.goals}, บิลประจำ ${result.recurringBills}, หมวด ${result.categories}, ปิดแผนผ่อน ${result.installmentPlans}`,
     })
     await trackFeature("web_data_reset", { source: "web", userId })
     return { success: true, ...result }
