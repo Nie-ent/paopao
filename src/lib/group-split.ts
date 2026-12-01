@@ -194,6 +194,9 @@ export const GROUP_LIMITS = {
   freeReceiptsPerMonth: 10,
   /** Repayment slips checked with the bank per group per Bangkok day (each check costs) */
   slipChecksPerDay: 30,
-  /** Items on one bill (LINE cards and the tick page stay usable) */
-  maxItems: 40,
+  /**
+   * Items on one bill. Long buffet/izakaya receipts run to 50–60 paid lines; LINE cards only show
+   * the item count, so the cap only guards the tick page and the edit request size.
+   */
+  maxItems: 150,
 } as const
