@@ -37,7 +37,7 @@ export function WhatsNewDialog() {
 
   return (
     <Dialog open={open} onOpenChange={o => { if (!o) dismiss() }}>
-      <DialogContent className="max-w-lg max-h-[85vh] overflow-y-auto">
+      <DialogContent className="max-w-lg max-h-[85dvh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2"><Sparkles className="w-5 h-5 text-primary" /> {t("whatsnew.title")}</DialogTitle>
           <DialogDescription>{t("whatsnew.subtitle")}</DialogDescription>

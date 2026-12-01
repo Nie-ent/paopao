@@ -167,7 +167,7 @@ export default function AccountsPage() {
 
       {/* Add an account */}
       <Dialog open={!!adding} onOpenChange={o => !o && setAdding(null)}>
-        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-md">
+        <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-md">
           <DialogHeader><DialogTitle>{t("accounts.add")}</DialogTitle></DialogHeader>
           {adding && (
             <form onSubmit={e => { e.preventDefault(); saveNew() }} className="space-y-5">
@@ -180,20 +180,20 @@ export default function AccountsPage() {
 
       {/* One account: reconcile, edit, default, archive */}
       <Dialog open={!!open} onOpenChange={o => !o && setOpenId(null)}>
-        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-md">
+        <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-md">
           {open && <AccountDetail key={open.id} account={open} onChanged={refresh} onClose={() => setOpenId(null)} fmtDate={fmtDate} />}
         </DialogContent>
       </Dialog>
 
       <Dialog open={!!planCard} onOpenChange={o => !o && setPlanCard(null)}>
-        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-md">
+        <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-md">
           <DialogHeader><DialogTitle>{t("inst.add")}{planCard ? ` · ${planCard.name}` : ""}</DialogTitle></DialogHeader>
           {planCard && <InstallmentForm card={planCard} onSaved={() => { setPlanCard(null); refresh() }} />}
         </DialogContent>
       </Dialog>
 
       <Dialog open={!!transfer} onOpenChange={o => !o && setTransfer(null)}>
-        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-md">
+        <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-md">
           <DialogHeader><DialogTitle>{transfer?.title ?? t("accounts.transfer_title")}</DialogTitle></DialogHeader>
           {transfer && (
             <TransferForm key={JSON.stringify(transfer)} accounts={live} initialFrom={transfer.from} initialTo={transfer.to} initialAmount={transfer.amount}

@@ -149,7 +149,7 @@ export function StatementImportDialog({ open, onOpenChange, onImported, accounts
 
   return (
     <Dialog open={open} onOpenChange={close}>
-      <DialogContent className="sm:max-w-3xl max-h-[90vh] flex flex-col">
+      <DialogContent className="sm:max-w-3xl max-h-[90dvh] flex flex-col">
         <DialogHeader>
           <DialogTitle>{t("statement.title")}</DialogTitle>
           <DialogDescription>{rows ? t("statement.preview_desc") : t("statement.desc")}</DialogDescription>

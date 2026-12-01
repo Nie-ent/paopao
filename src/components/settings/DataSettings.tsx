@@ -280,7 +280,7 @@ export function DataSettings() {
       </section>
 
       <Dialog open={open === "imports"} onOpenChange={o => setOpen(o ? "imports" : null)}>
-        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-lg">
+        <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>{t("imports.title")}</DialogTitle>
             <DialogDescription>{t("imports.desc")}</DialogDescription>
@@ -290,7 +290,7 @@ export function DataSettings() {
       </Dialog>
 
       <Dialog open={open === "reset"} onOpenChange={o => setOpen(o ? "reset" : null)}>
-        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-lg">
+        <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 text-destructive"><AlertTriangle className="h-5 w-5" /> {t("reset.title")}</DialogTitle>
             <DialogDescription>{t("reset.desc")}</DialogDescription>

@@ -105,7 +105,7 @@ export function TourProvider({ children }: { children: React.ReactNode }) {
       {children}
 
       <Dialog open={menuOpen} onOpenChange={setMenuOpen}>
-        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-md">
+        <DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-md">
           <DialogHeader>
             <DialogTitle>{TOUR_UI.menuTitle[l]}</DialogTitle>
             <DialogDescription>{TOUR_UI.menuLead[l]}</DialogDescription>

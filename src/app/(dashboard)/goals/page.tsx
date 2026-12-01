@@ -286,7 +286,7 @@ function GoalEditor({ state, onClose, onSaved, categoryNames }: { state: { goal:
 
   return (
     <Dialog open={!!state} onOpenChange={o => { if (!o) onClose() }}>
-      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-md">
+      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-md">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             {!goal && kind && <button onClick={() => setKind(null)} aria-label={t("goals2.back")} className="-ml-1 rounded-full p-1 hover:bg-muted"><ChevronLeft className="h-4 w-4" /></button>}
@@ -384,5 +384,5 @@ function AddAmountDialog({ goal, onClose, onSaved }: { goal: Goal | null; onClos
 }
 
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
-  return <label className="block space-y-1.5"><span className="text-sm font-medium">{label}</span>{children}</label>
+  return <label className="block space-y-1.5"><span className="block text-sm font-medium">{label}</span>{children}</label>
 }

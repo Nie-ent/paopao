@@ -191,14 +191,14 @@ function BillEditor({ editing, isPro, weekdays, onClose, onSaved }: {
 
   return (
     <Dialog open={!!editing} onOpenChange={o => { if (!o) onClose() }}>
-      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-md">
+      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-md">
         <DialogHeader><DialogTitle>{editing?.id ? t("bills.edit") : t("bills.add")}</DialogTitle></DialogHeader>
         <form onSubmit={submit} className="space-y-4">
-          <label className="block space-y-1.5"><span className="text-sm font-medium">{t("bills.form.name")}</span>
+          <label className="block space-y-1.5"><span className="block text-sm font-medium">{t("bills.form.name")}</span>
             <Input required maxLength={40} value={form.name} onChange={e => set({ name: e.target.value })} placeholder={t("bills.form.name_ph")} />
           </label>
           <div className="grid grid-cols-2 gap-3">
-            <label className="block space-y-1.5"><span className="text-sm font-medium">{t("bills2.amount")}</span>
+            <label className="block space-y-1.5"><span className="block text-sm font-medium">{t("bills2.amount")}</span>
               <Input type="number" inputMode="decimal" min="0" step="0.01" value={form.amount} onChange={e => set({ amount: e.target.value })} placeholder={t("bills.form.amount_ph")} />
             </label>
             <div className="space-y-1.5"><span className="block text-sm font-medium">{t("bills.form.category")}</span>
