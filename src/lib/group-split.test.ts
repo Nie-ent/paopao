@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { debtsFor, debtsSettledBy, encodeGroupAction, isDebtsCommand, isPaymentAnnouncement, parseGroupAction, parseSplitCommand, paymentAnnouncement, slipCovers, splitBill } from "./group-split"
+import { debtsFor, debtsSettledBy, encodeGroupAction, isDebtsCommand, isPaymentAnnouncement, parseBillSummaryCommand, parseGroupAction, parseSplitCommand, paymentAnnouncement, slipCovers, splitBill } from "./group-split"
 
 const none = { serviceCharge: 0, vat: 0, discount: 0 }
 const sum = (m: Map<string, number>) => Math.round([...m.values()].reduce((s, v) => s + v, 0) * 100) / 100
@@ -140,6 +140,13 @@ describe("commands and buttons", () => {
   it("recognises the debts command only as the whole message", () => {
     expect(isDebtsCommand("ยอดค้าง")).toBe(true)
     expect(isDebtsCommand("ใครค้างบ้าง เดี๋ยวโอน")).toBe(false)
+  })
+
+  it("reads the bill title from the summary the bill page posts", () => {
+    expect(parseBillSummaryCommand("สรุปบิล ร้านส้มตำ ป้าแดง")).toBe("ร้านส้มตำ ป้าแดง")
+    expect(parseBillSummaryCommand("  สรุปบิล  ")).toBe("")
+    expect(parseBillSummaryCommand("สรุปบิลหน่อย")).toBeNull()
+    expect(parseBillSummaryCommand("ยอดค้าง")).toBeNull()
   })
 
   it("round-trips button data and rejects anything else", () => {
