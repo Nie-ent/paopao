@@ -14,8 +14,8 @@ below is one branch and one pull request. Wave 1 runs in parallel; wave 2 starts
 | E. Credit cards | #70 | Merged, migration applied |
 | F. Accounts in LINE/imports, forwarded bank alerts | #71 | Merged (no migration) |
 | G. Bank e-mail alerts | – | Paused: try F's forwarded LINE alerts with real users first |
-| H. Card limits and installment plans | – | In progress (wave 3) |
-| I. Monthly salary | – | In progress (wave 3) |
+| H. Card limits and installment plans | #75 | Merged, migration applied |
+| I. Monthly salary | #74 | Merged, migration applied |
 
 Open product questions: whether the built-in "Transfer In/Out" categories should become real
 transfers (today they still count as income/expense); bank alert formats in F were written from
