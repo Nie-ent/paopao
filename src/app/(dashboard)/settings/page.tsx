@@ -125,7 +125,7 @@ export default function SettingsPage() {
       <form action={signOut}><SignOutButton label={t("settings.logout")} /></form>
 
       <Dialog open={categoriesOpen} onOpenChange={setCategoriesOpen}>
-        <DialogContent className="max-h-[90vh] overflow-y-auto p-0 sm:max-w-lg">
+        <DialogContent className="max-h-[90dvh] overflow-y-auto p-0 sm:max-w-lg">
           <DialogHeader className="sr-only"><DialogTitle>{t("settings2.categories")}</DialogTitle></DialogHeader>
           <CategorySettingsCard />
         </DialogContent>

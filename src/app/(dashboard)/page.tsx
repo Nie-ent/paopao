@@ -254,7 +254,7 @@ export default function DashboardOverview() {
       <DetailDialog detail={detail} onClose={() => setDetail(null)} t={t} />
 
       <Dialog open={questsOpen} onOpenChange={setQuestsOpen}>
-        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-md">
+        <DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-md">
           <DialogHeader><DialogTitle>🎯 {t("dashboard.quests.title")}</DialogTitle></DialogHeader>
           <div className="space-y-3">
             {questsToShow.map(q => (

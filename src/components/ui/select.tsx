@@ -56,7 +56,7 @@ export function Select({
         className={cn(
           variant === "glass"
             ? "flex h-7 min-w-0 items-center justify-between gap-1 rounded-full border-0 bg-white/15 px-3 text-left text-xs font-medium text-white transition-colors outline-none hover:bg-white/25 data-[popup-open]:bg-white/25"
-            : "flex h-9 w-full min-w-0 items-center justify-between gap-2 rounded-lg border border-input bg-card px-3 text-left text-sm text-foreground transition-colors outline-none",
+            : "flex h-8 w-full min-w-0 items-center justify-between gap-2 rounded-lg border border-input bg-card px-2.5 text-left text-sm text-foreground transition-colors outline-none",
           "focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 data-[popup-open]:border-ring",
           "disabled:cursor-not-allowed disabled:opacity-50",
           className

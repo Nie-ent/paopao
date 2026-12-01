@@ -181,7 +181,7 @@ export type Detail = { kind: "cashflow"; title: string; data: Point[] } | { kind
 export function DetailDialog({ detail, onClose, t }: { detail: Detail | null; onClose: () => void; t: T }) {
   return (
     <Dialog open={!!detail} onOpenChange={open => { if (!open) onClose() }}>
-      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-lg">
+      <DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-lg">
         <DialogHeader><DialogTitle>{detail?.title}</DialogTitle></DialogHeader>
         {detail?.kind === "cashflow" && (
           <div className="h-72 w-full [&_*:focus]:outline-none">

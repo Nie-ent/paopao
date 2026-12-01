@@ -499,7 +499,7 @@ export default function TransactionsPage() {
 
       {/* "ผ่อน/แบ่งจ่าย": replace a card purchase with an installment plan */}
       <Dialog open={!!converting} onOpenChange={o => !o && setConverting(null)}>
-        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-md">
+        <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-md">
           <DialogHeader><DialogTitle>{t('inst.convert_title')}</DialogTitle></DialogHeader>
           {converting && convertingCard && (
             <InstallmentForm card={convertingCard} transaction={{ id: converting.id, amount: converting.amount, note: converting.note }}
