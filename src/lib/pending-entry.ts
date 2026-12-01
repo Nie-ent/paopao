@@ -15,6 +15,12 @@ export type DraftItem = {
   note: string | null
   reference?: string | null
   slipHash?: string | null
+  /** The account it goes to (a slip or bank alert matched to one); null/absent = the default account */
+  accountId?: string | null
+  /** When it happened (ISO), for bank alerts; absent = when it is saved */
+  date?: string | null
+  /** The balance the bank alert showed after it, offered as a one-tap "ปรับยอด" once saved */
+  balance?: number | null
 }
 
 /** A draft not confirmed within this time is dropped */
@@ -176,14 +182,18 @@ export type SavedAction =
   | { action: "pickCategory"; ids: string[]; index: number }
   | { action: "setCategory"; ids: string[]; index: number; category: string }
   | { action: "flipType"; ids: string[]; index: number }
+  /** "เปลี่ยนบัญชี": list the user's accounts, then move every transaction on the card to the one picked */
+  | { action: "pickAccount"; ids: string[] }
+  | { action: "setAccount"; ids: string[]; accountId: string }
 
 const ID_RE = /^[\w-]{8,64}$/
 
-// Postback data is limited to 300 characters: 5 ids (36 each) + a 60-character category fit
+// Postback data is limited to 300 characters: 5 ids (36 each) + a 60-character category (or an account id) fit
 export function encodeSavedAction(a: SavedAction): string {
   const ids = a.ids.join(",")
   switch (a.action) {
-    case "undo": return `saved|undo|${ids}`
+    case "undo": case "pickAccount": return `saved|${a.action}|${ids}`
+    case "setAccount": return `saved|setAccount|${ids}|${a.accountId}`
     case "amount": case "pickCategory": case "flipType": return `saved|${a.action}|${ids}|${a.index}`
     case "setCategory": return `saved|setCategory|${ids}|${a.index}|${a.category}`
   }
@@ -194,7 +204,8 @@ export function parseSavedAction(data: string): SavedAction | null {
   if (tag !== "saved" || !rawIds) return null
   const ids = rawIds.split(",")
   if (ids.length > EDITABLE_ITEMS || !ids.every(id => ID_RE.test(id)) || new Set(ids).size !== ids.length) return null
-  if (action === "undo" && rawIndex === undefined) return { action, ids }
+  if ((action === "undo" || action === "pickAccount") && rawIndex === undefined) return { action, ids }
+  if (action === "setAccount") return rest.length === 0 && rawIndex && ID_RE.test(rawIndex) ? { action, ids, accountId: rawIndex } : null
   const index = Number(rawIndex)
   if (rawIndex === undefined || !Number.isInteger(index) || index < 0 || index >= ids.length) return null
   if ((action === "amount" || action === "pickCategory" || action === "flipType") && rest.length === 0) return { action, ids, index }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import type { messagingApi } from "@line/bot-sdk"
-import { billQuestionCard, budgetTone, duplicateCard, friendInviteMessage, inviteCard, loginCard, morningBriefCard, proActivatedCard, recordedCard, summaryCard, summaryPickerCard, upsellCard } from "./line-cards"
+import { accountPickerMessage, alertDuplicateCard, billQuestionCard, budgetTone, duplicateCard, friendInviteMessage, inviteCard, loginCard, morningBriefCard, proActivatedCard, recordedCard, summaryCard, summaryPickerCard, upsellCard } from "./line-cards"
 import { buildSummary } from "./summary"
 import { buildBillQuestion } from "./bills"
 
@@ -104,6 +104,54 @@ describe("recordedCard", () => {
   it("ignores saved ids that don't line up with the items", () => {
     const json = JSON.stringify(recordedCard({ items: [{ type: "EXPENSE", amount: 65, category: "Food" }], dashboardUrl: URL, now, savedIds: txIds.slice(0, 2) }).contents)
     expect(json).not.toContain("saved|")
+  })
+
+  it("shows the account, a change-account button and the bank alert's balance fix", () => {
+    const data = "reconcile|e4f5a6b7-c8d9-4e0f-8a1b-3c4d5e6f7a8b|12345.67|1764574320"
+    const msg = recordedCard({
+      items: [{ type: "INCOME", amount: 1500, category: "Transfer In", note: "รับเงินจาก สมชาย", account: "กสิกร ออมทรัพย์ เงินเดือน" }],
+      dashboardUrl: URL, now, savedIds: [txIds[0]], canChangeAccount: true,
+      reconcile: { accountName: "กสิกร ออมทรัพย์ เงินเดือน", balance: 12345.67, data },
+    })
+    expect(lineViolations(msg)).toEqual([])
+    const json = JSON.stringify(msg.contents)
+    expect(json).toContain("บัญชี: กสิกร ออมทรัพย์ เงินเดือน")
+    expect(json).toContain(`saved|pickAccount|${txIds[0]}`)
+    expect(json).toContain(data)
+    expect(json).toContain("เป็น ฿12,345.67")
+  })
+
+  it("no change-account button without saved ids", () => {
+    const json = JSON.stringify(recordedCard({ items: [{ type: "EXPENSE", amount: 65, category: "Food", account: "เงินสด" }], dashboardUrl: URL, now, canChangeAccount: true }).contents)
+    expect(json).not.toContain("pickAccount")
+    expect(json).toContain("บัญชี: เงินสด")
+  })
+})
+
+describe("accounts in LINE", () => {
+  const accounts = Array.from({ length: 16 }, (_, i) => ({ id: `acc-${String(i).padStart(4, "0")}-aaaa`, name: `บัญชีที่ ${i + 1} ชื่อยาวมากเกินกำหนด` }))
+
+  it("account picker: at most 13 quick replies, labels within 20, current one ticked", () => {
+    const msg = accountPickerMessage(["3bfdc40d-2881-47b7-a31e-85e9897df35a"], accounts, accounts[1].id)
+    const items = msg.quickReply?.items ?? []
+    expect(items).toHaveLength(13)
+    for (const item of items) {
+      const action = item.action as messagingApi.PostbackAction
+      expect(action.label!.length).toBeLessThanOrEqual(20)
+      expect(String(action.data).length).toBeLessThanOrEqual(300)
+    }
+    expect((items[1].action as messagingApi.PostbackAction).label).toMatch(/^✓ /)
+    expect((items[0].action as messagingApi.PostbackAction).data).toBe(`saved|setAccount|3bfdc40d-2881-47b7-a31e-85e9897df35a|${accounts[0].id}`)
+  })
+
+  it("alert already recorded, with and without a balance fix", () => {
+    const plain = alertDuplicateCard({ type: "EXPENSE", amount: 65, recordedAt: now, dashboardUrl: URL })
+    expect(lineViolations(plain)).toEqual([])
+    expect(JSON.stringify(plain.contents)).not.toContain("reconcile|")
+    const withFix = alertDuplicateCard({ type: "INCOME", amount: 500, recordedAt: now, accountName: "SCB", movedTo: "SCB", dashboardUrl: URL,
+      reconcile: { accountName: "SCB", balance: -20.5, data: "reconcile|e4f5a6b7-c8d9-4e0f-8a1b-3c4d5e6f7a8b|-20.5|1764574320" } })
+    expect(lineViolations(withFix)).toEqual([])
+    expect(JSON.stringify(withFix.contents)).toContain("reconcile|")
   })
 })
 

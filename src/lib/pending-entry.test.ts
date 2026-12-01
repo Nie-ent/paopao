@@ -113,6 +113,8 @@ describe("saved-entry postbacks", () => {
       { action: "setCategory", ids, index: 1, category: "Debt Payment" },
       { action: "setCategory", ids, index: 4, category: "ค".repeat(60) },
       { action: "setCategory", ids: [id], index: 0, category: "หนี้บัตร | ร้าน A" },
+      { action: "pickAccount", ids }, { action: "pickAccount", ids: [id] },
+      { action: "setAccount", ids, accountId: "e4f5a6b7-c8d9-4e0f-8a1b-3c4d5e6f7a8b" },
     ]
     for (const a of actions) {
       const data = encodeSavedAction(a)
@@ -126,6 +128,7 @@ describe("saved-entry postbacks", () => {
       `entry|save|${id}`, "saved|undo", "saved|undo|x", `saved|undo|${id}|0`, `saved|undo|${six}`, `saved|undo|${id},${id}`,
       `saved|amount|${id}`, `saved|amount|${id}|1`, `saved|amount|${id}|-1`, `saved|setCategory|${id}|0|`, `saved|delete|${id}`,
       `saved|undo|${id};drop`,
+      `saved|pickAccount|${id}|0`, `saved|setAccount|${id}`, `saved|setAccount|${id}|bad id`, `saved|setAccount|${id}|${id}|x`,
     ]) {
       expect(parseSavedAction(d), d).toBeNull()
     }

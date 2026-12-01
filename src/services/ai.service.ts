@@ -1,6 +1,7 @@
 import { Type, Schema } from "@google/genai";
 import { generateContent } from "@/lib/ai";
 import { CATEGORIES, CATEGORY_NAMES } from "@/lib/categories";
+import { BANK_CODES } from "@/lib/accounts";
 
 export interface ExtractedTransaction {
   type: "INCOME" | "EXPENSE";
@@ -12,6 +13,11 @@ export interface ExtractedTransaction {
   referenceNo?: string;
   /** The AI had to guess the amount or direction; the entry is shown for confirmation instead of saved */
   uncertain?: boolean;
+  /** The user's own side of a slip or bank alert (sender when money went out, receiver when it came in): bank code and account number as printed */
+  accountBank?: string;
+  accountDigits?: string;
+  /** Bank alerts only: the balance left after this transaction */
+  balanceAfter?: number;
 }
 
 function buildAIConfig(userCategories: string[] = []) {
@@ -45,6 +51,19 @@ function buildAIConfig(userCategories: string[] = []) {
       uncertain: {
         type: Type.BOOLEAN,
         description: "True ONLY IF the amount, or whether money came in or went out, had to be guessed (blurry or cut-off image, several possible amounts, unclear wording). False when it is clearly readable."
+      },
+      accountBank: {
+        type: Type.STRING,
+        enum: [...BANK_CODES],
+        description: "Slips and bank notifications only: the bank of the USER's own account, i.e. the sender's bank when money went out (EXPENSE), the receiver's bank when it came in (INCOME). Omit when unknown."
+      },
+      accountDigits: {
+        type: Type.STRING,
+        description: "Slips and bank notifications only: the USER's own account number exactly as printed, masked characters included (e.g. 'xxx-x-x1234-x'): the sender's when EXPENSE, the receiver's when INCOME. Empty string when not shown."
+      },
+      balanceAfter: {
+        type: Type.NUMBER,
+        description: "Bank notification messages only: the remaining balance shown after this transaction ('ยอดเงินคงเหลือ', 'คงเหลือ', 'ยอดเงินที่ใช้ได้', 'Avail Bal'). Omit when not shown; never the transaction amount."
       },
       isSubscriptionPayment: {
         type: Type.BOOLEAN,
@@ -136,7 +155,7 @@ export async function extractTransactionFromImage(imageBuffer: Buffer, mimeType:
 export async function extractTransactionsFromImages(images: {buffer: Buffer, mimeType?: string}[], userCategories: string[] = []): Promise<ExtractedTransaction[]> {
   const { transactionSchema, SYSTEM_INSTRUCTION } = buildAIConfig(userCategories);
   
-  const contents: any[] = [
+  const contents: unknown[] = [
     "Please extract all transaction details from these bank slips. Return an array of transactions in the exact order."
   ];
 
@@ -150,7 +169,7 @@ export async function extractTransactionsFromImages(images: {buffer: Buffer, mim
   }
 
   const response = await generateContent({
-    contents,
+    contents: contents as never,
     config: {
       systemInstruction: SYSTEM_INSTRUCTION,
       responseMimeType: "application/json",
