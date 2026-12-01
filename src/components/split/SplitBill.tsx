@@ -5,7 +5,7 @@ import { Check, Loader2, Minus, Pencil, Plus, Trash2 } from "lucide-react"
 import type { BillView } from "@/features/group/split"
 import { PayoutSettings } from "@/components/split/PayoutSettings"
 import { DebtPayments } from "@/components/split/DebtPayments"
-import { paymentAnnouncement } from "@/lib/group-split"
+import { GROUP_LIMITS, paymentAnnouncement } from "@/lib/group-split"
 
 type Liff = typeof import("@line/liff").default
 type EditItem = { id?: string; name: string; amount: string; discount: string; quantity: string }
@@ -234,6 +234,10 @@ export function SplitBill({ billId }: { billId: string }) {
   if (editing) {
     const num = (s: string) => Number(s.replace(/,/g, "")) || 0
     const save = async () => {
+      if (editing.items.filter(i => i.name.trim() && num(i.amount) > 0).length > GROUP_LIMITS.maxItems) {
+        setNotice(`ใส่ได้สูงสุด ${GROUP_LIMITS.maxItems} รายการต่อบิล รวมรายการที่ราคาเท่ากันเป็นรายการเดียวแล้วใส่จำนวนแทน`)
+        return
+      }
       const data = await act("edit", {
         action: "edit", title: editing.title,
         serviceCharge: num(editing.serviceCharge), vat: num(editing.vat), discount: num(editing.discount), printedTotal: num(editing.printedTotal),
@@ -262,9 +266,11 @@ export function SplitBill({ billId }: { billId: string }) {
               </div>
             </div>
           ))}
-          <button className="flex items-center gap-1 text-sm font-medium text-[#E5734F]" onClick={() => setEditing({ ...editing, items: [...editing.items, { name: "", amount: "", discount: "", quantity: "1" }] })}>
-            <Plus className="h-4 w-4" /> เพิ่มรายการ
-          </button>
+          {editing.items.length < GROUP_LIMITS.maxItems ? (
+            <button className="flex items-center gap-1 text-sm font-medium text-[#E5734F]" onClick={() => setEditing({ ...editing, items: [...editing.items, { name: "", amount: "", discount: "", quantity: "1" }] })}>
+              <Plus className="h-4 w-4" /> เพิ่มรายการ
+            </button>
+          ) : <p className="text-xs text-slate-500">ครบ {GROUP_LIMITS.maxItems} รายการแล้ว</p>}
         </div>
         <div className="grid grid-cols-3 gap-2">
           <Field label="Service charge"><input className={input} inputMode="decimal" value={editing.serviceCharge} onChange={e => setEditing({ ...editing, serviceCharge: e.target.value })} /></Field>
