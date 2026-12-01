@@ -24,6 +24,8 @@ import { INCOME_CATEGORIES, EXPENSE_CATEGORIES, DEFAULT_CATEGORY_COLORS } from "
 import { StatementImportDialog } from "@/components/transactions/StatementImportDialog"
 import { TransferForm } from "@/components/accounts/TransferForm"
 import { getAccounts } from "@/features/accounts/actions"
+import { InstallmentForm } from "@/components/accounts/InstallmentPlans"
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 
 type TransactionType = 'ALL' | 'INCOME' | 'EXPENSE'
 
@@ -65,6 +67,13 @@ export default function TransactionsPage() {
   const defaultAccountId = accountsData?.defaultAccountId ?? ''
   const multiAccount = liveAccounts.length > 1
   const accountName = (id: string | null) => allAccounts.find(a => a.id === (id ?? defaultAccountId))?.name ?? ''
+  // "ผ่อน/แบ่งจ่าย": a card purchase (not already an installment) can become an installment plan
+  const cardOf = (tx: Tx) => {
+    const a = liveAccounts.find(x => x.id === (tx.accountId ?? defaultAccountId))
+    return a && a.kind === 'CREDIT_CARD' && tx.type === 'EXPENSE' && !tx.installmentPlanId ? a : null
+  }
+  const [converting, setConverting] = useState<Tx | null>(null)
+  const convertingCard = converting ? cardOf(converting) : null
 
   // Sheet States
   const [isSheetOpen, setIsSheetOpen] = useState(false)
@@ -437,6 +446,9 @@ export default function TransactionsPage() {
                             {multiAccount && (
                               <span className="rounded border border-border/60 px-1.5 py-0.5 text-[11px] text-muted-foreground">{accountName(tx.accountId)}</span>
                             )}
+                            {tx.installmentNo != null && tx.installmentPlan && (
+                              <span className="rounded bg-primary/10 px-1.5 py-0.5 text-[11px] font-medium text-primary">{t('inst.badge', { n: tx.installmentNo, total: tx.installmentPlan.months })}</span>
+                            )}
                           </div>
                           <p className="font-medium text-foreground text-sm line-clamp-2 md:text-base">{tx.note || t('transactions.no_note')}</p>
                         </div>
@@ -444,9 +456,16 @@ export default function TransactionsPage() {
                           <span className={`font-bold text-lg md:text-xl ${tx.type === 'INCOME' ? 'text-[#00B900]' : 'text-foreground'}`}>
                             {tx.type === 'INCOME' ? '+' : '-'}฿{Number(tx.amount).toLocaleString()}
                           </span>
-                          <Button variant="ghost" size="icon" onClick={() => openEditSheet(tx)} className="h-6 w-6 mt-1 text-muted-foreground hover:text-primary">
-                            <Edit className="h-4 w-4" />
-                          </Button>
+                          <div className="mt-1 flex items-center gap-1">
+                            {cardOf(tx) && (
+                              <button type="button" onClick={() => setConverting(tx)} className="rounded px-1.5 py-0.5 text-[11px] font-medium text-primary hover:bg-primary/10">
+                                {t('inst.convert')}
+                              </button>
+                            )}
+                            <Button variant="ghost" size="icon" onClick={() => openEditSheet(tx)} className="h-6 w-6 text-muted-foreground hover:text-primary">
+                              <Edit className="h-4 w-4" />
+                            </Button>
+                          </div>
                         </div>
                       </div>
                     </motion.div>
@@ -477,6 +496,17 @@ export default function TransactionsPage() {
 
       <StatementImportDialog open={importOpen} onOpenChange={setImportOpen} onImported={() => { invalidateAll(); fetchInitialData(true) }}
         accounts={liveAccounts.map(a => ({ id: a.id, name: a.name }))} defaultAccountId={defaultAccountId} />
+
+      {/* "ผ่อน/แบ่งจ่าย": replace a card purchase with an installment plan */}
+      <Dialog open={!!converting} onOpenChange={o => !o && setConverting(null)}>
+        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-md">
+          <DialogHeader><DialogTitle>{t('inst.convert_title')}</DialogTitle></DialogHeader>
+          {converting && convertingCard && (
+            <InstallmentForm card={convertingCard} transaction={{ id: converting.id, amount: converting.amount, note: converting.note }}
+              onSaved={() => { setConverting(null); invalidateAll(); fetchInitialData(true); loadAccounts(true) }} />
+          )}
+        </DialogContent>
+      </Dialog>
 
       {/* CRUD Sheet */}
       <Sheet open={isSheetOpen} onOpenChange={setIsSheetOpen}>

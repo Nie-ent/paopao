@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { AccountFields, KIND_ICONS, draftPayload, emptyDraft, type AccountDraft } from "@/components/accounts/AccountFields"
 import { TransferForm } from "@/components/accounts/TransferForm"
+import { CardCreditLine, CardPlans, InstallmentForm } from "@/components/accounts/InstallmentPlans"
 import { baht } from "@/components/dashboard/Overview"
 import {
   createAccount, deleteAdjustment, deleteTransfer, getAccounts, reconcileAccount,
@@ -32,7 +33,8 @@ type TransferPrefill = { title?: string; from?: string; to?: string; amount?: nu
  * Accounts: the money in each bank account, cash, e-wallet and card, with the total. Tap an
  * account to set its real balance ("ยอดจริงตอนนี้"), rename it, make it the default or archive it.
  * Transfers between accounts and balance adjustments are listed below. A credit card also shows
- * its spending this cycle, the last statement still to pay and the due date, with "จ่ายบัตร".
+ * its spending this cycle, the last statement still to pay and the due date, with "จ่ายบัตร",
+ * then its limit, the credit still free and its installment plans (pay off, cancel, add).
  */
 export default function AccountsPage() {
   const { t, language, locale } = useLanguage()
@@ -42,6 +44,7 @@ export default function AccountsPage() {
   const [transfer, setTransfer] = useState<TransferPrefill | null>(null)
   const [showArchived, setShowArchived] = useState(false)
   const [confirmMove, setConfirmMove] = useState<string | null>(null)
+  const [planCard, setPlanCard] = useState<Account | null>(null)
   const { run, pending, pendingKey } = useSingleFlight()
 
   const load = (force = false) => loadCached(cacheKeys.accounts, getAccounts, { force }).then(d => d && setData(d)).catch(() => {})
@@ -59,6 +62,7 @@ export default function AccountsPage() {
   const bankName = (code: string | null) => { const b = BANKS.find(x => x.code === code); return b ? (language === "th" ? b.th : b.en) : null }
   const fmtDate = (d: Date | string) => new Date(d).toLocaleDateString(locale, { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Bangkok" })
   const fmtDay = (d: Date | string) => new Date(d).toLocaleDateString(locale, { day: "numeric", month: "short", timeZone: "Asia/Bangkok" })
+  const fmtMonth = (d: Date | string) => new Date(d).toLocaleDateString(locale, { day: "numeric", month: "short", year: "2-digit", timeZone: "Asia/Bangkok" })
   // "จ่ายบัตร": a transfer from the default bank account to the card, for what is left of the last statement
   const payCard = (card: Account, info: CardInfo) => setTransfer({
     title: t("cards.pay_title", { name: card.name }),
@@ -72,6 +76,13 @@ export default function AccountsPage() {
       <AccountRow account={a} bank={bankName(a.bankCode)} onOpen={() => setOpenId(a.id)} t={t} />
       {!a.archivedAt && data.cards[a.id] && (
         <CardSummary info={data.cards[a.id]} fmtDay={fmtDay} onPay={() => payCard(a, data.cards[a.id])} onSetDays={() => setOpenId(a.id)} />
+      )}
+      {/* Limit, credit still free and installment plans (src/lib/installments.ts) */}
+      {!a.archivedAt && data.cards[a.id] && (
+        <div className="space-y-3 px-4 pb-4 sm:pl-[4.25rem]">
+          <CardCreditLine credit={data.cards[a.id]} onSetLimit={() => setOpenId(a.id)} />
+          <CardPlans plans={data.plans.filter(p => p.cardAccountId === a.id)} onAdd={() => setPlanCard(a)} onChanged={refresh} fmtMonth={fmtMonth} />
+        </div>
       )}
     </div>
   )
@@ -174,6 +185,13 @@ export default function AccountsPage() {
         </DialogContent>
       </Dialog>
 
+      <Dialog open={!!planCard} onOpenChange={o => !o && setPlanCard(null)}>
+        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-md">
+          <DialogHeader><DialogTitle>{t("inst.add")}{planCard ? ` · ${planCard.name}` : ""}</DialogTitle></DialogHeader>
+          {planCard && <InstallmentForm card={planCard} onSaved={() => { setPlanCard(null); refresh() }} />}
+        </DialogContent>
+      </Dialog>
+
       <Dialog open={!!transfer} onOpenChange={o => !o && setTransfer(null)}>
         <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-md">
           <DialogHeader><DialogTitle>{transfer?.title ?? t("accounts.transfer_title")}</DialogTitle></DialogHeader>
@@ -269,6 +287,7 @@ function AccountDetail({ account: a, onChanged, onClose, fmtDate }: { account: A
   const [draft, setDraft] = useState<AccountDraft>({
     name: a.name, kind: a.kind, bankCode: a.bankCode ?? "", last4: a.last4 ?? "", balance: "",
     statementDay: a.statementDay ? String(a.statementDay) : "", dueDay: a.dueDay ? String(a.dueDay) : "",
+    creditLimit: a.creditLimit ? String(a.creditLimit) : "",
   })
   const { run, pendingKey } = useSingleFlight()
 

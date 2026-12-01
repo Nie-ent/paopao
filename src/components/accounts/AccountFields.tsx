@@ -7,14 +7,20 @@ import { useLanguage } from "@/contexts/LanguageContext"
 import { ACCOUNT_KINDS, ACCOUNT_NAME_MAX, BANKS, isLiability, type AccountKind } from "@/lib/accounts"
 
 /** What the add/edit form and the setup rows hold; balance is as the person reads it (owed, for a card) */
-export type AccountDraft = { name: string; kind: AccountKind; bankCode: string; last4: string; balance: string; statementDay?: string; dueDay?: string }
+export type AccountDraft = { name: string; kind: AccountKind; bankCode: string; last4: string; balance: string; statementDay?: string; dueDay?: string; creditLimit?: string }
 
-export const emptyDraft = (name = "", kind: AccountKind = "BANK"): AccountDraft => ({ name, kind, bankCode: "", last4: "", balance: "", statementDay: "", dueDay: "" })
+export const emptyDraft = (name = "", kind: AccountKind = "BANK"): AccountDraft => ({ name, kind, bankCode: "", last4: "", balance: "", statementDay: "", dueDay: "", creditLimit: "" })
 
 // A typed day of the month (1–31), or null when empty or not a day
 const cardDay = (s: string | undefined) => {
   const n = Number(s)
   return s && Number.isInteger(n) && n >= 1 && n <= 31 ? n : null
+}
+
+// A typed positive amount, or null when empty or not a number
+const positiveAmount = (s: string | undefined) => {
+  const n = Number(s)
+  return s && Number.isFinite(n) && n > 0 ? n : null
 }
 
 export const KIND_ICONS: Record<AccountKind, React.ElementType> = { BANK: Landmark, CASH: Banknote, EWALLET: Smartphone, CREDIT_CARD: CreditCard }
@@ -25,6 +31,7 @@ export function draftPayload(d: AccountDraft) {
   return {
     name: d.name.trim(), kind: d.kind, bankCode: d.bankCode || null, last4: d.last4 || null, balance: Number(d.balance || 0),
     statementDay: card ? cardDay(d.statementDay) : null, dueDay: card ? cardDay(d.dueDay) : null,
+    creditLimit: card ? positiveAmount(d.creditLimit) : null,
   }
 }
 
@@ -75,6 +82,11 @@ export function AccountFields({ value, onChange, withBalance, compact }: {
             </label>
           </div>
           <span className="block text-xs text-muted-foreground">{t("cards.days_hint")}</span>
+          <label className="block space-y-2 pt-2.5">
+            <span className="text-sm font-medium">{t("cards.limit")}</span>
+            <Input type="number" inputMode="decimal" min={0} step="0.01" value={value.creditLimit ?? ""} placeholder="50000"
+              onChange={e => set({ creditLimit: e.target.value })} className="bg-background" />
+          </label>
         </div>
       )}
       {withBalance && (
